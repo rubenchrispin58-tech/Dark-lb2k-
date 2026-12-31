@@ -129,7 +129,7 @@ def restants(compte: dict) -> int:
 
 
 def resume(compte: dict) -> dict:
-    return {"actif": ACTIF, "id": compte["id"], "role": compte["role"], "essais": ESSAIS,
+    return {"actif": ACTIF, "id": compte["id"], "role": compte["role"], "agent": compte["role"] == "admin" and bool(os.environ.get("GITHUB_TOKEN", "").strip()), "essais": ESSAIS,
             "restants": restants(compte), "prix": PRIX, "whatsapp": WHATSAPP,
             "natcash": {"numero": NATCASH_NUMERO, "nom": NATCASH_NOM}}
 

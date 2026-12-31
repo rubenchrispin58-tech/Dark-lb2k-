@@ -9,12 +9,14 @@ Variables d'environnement :
   TELEGRAM_BOT_TOKEN        (obligatoire pour la partie Telegram)
   APP_URL                   (inutile sur Render, qui donne déjà l'adresse du service)
   ADMIN_CODE                (active les 10 essais gratuits et l'accès à vie : voir acces.py)
-  MODEL_RAPIDE, MODEL_PRIMARY, MODEL_FALLBACK   (facultatifs : discussion, code, secours)
+  GITHUB_TOKEN              (facultatif : active B2K Agent pour l'administrateur, voir github_agent.py)
+  MODEL_RAPIDE, MODEL_PRIMARY, MODEL_FALLBACK, MODEL_AGENT   (facultatifs : discussion, code, secours, agent)
 """
 
 import os
 import re
 import sys
+import html
 import json
 import time
 import hashlib
@@ -37,8 +39,10 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
 import acces
+import github_agent
 from prompts import (
     SYSTEM_PROMPT,
+    PROMPT_AGENT,
     PROMPT_RESUME,
     PROMPT_CONTINUER,
     TELEGRAM_WELCOME,
@@ -60,6 +64,7 @@ SECRET_WEBHOOK = hashlib.sha256(f"webhook:{TELEGRAM_BOT_TOKEN}".encode()).hexdig
 MODEL_RAPIDE = os.environ.get("MODEL_RAPIDE", "nvidia/nemotron-3.5-super-vl:free").strip()
 MODEL_PRIMARY = os.environ.get("MODEL_PRIMARY", "particle-ai/particle-1:free").strip()
 MODEL_FALLBACK = os.environ.get("MODEL_FALLBACK", "z-ai/glm-5.3:free").strip()
+MODEL_AGENT = os.environ.get("MODEL_AGENT", "").strip() or MODEL_PRIMARY
 MODEL_DERNIER_RECOURS = "openrouter/free"  # OpenRouter choisit lui-même un modèle gratuit disponible
 # Modèles chez Groq (préfixe « groq: »), utilisés seulement si GROQ_API_KEY est définie
 GROQ_TEXTE = ("groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b")
@@ -77,7 +82,7 @@ TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}" if TELEGRAM_B
 
 MAX_IMAGES_PER_MESSAGE = 5
 MAX_TOURS_OUTILS = 6         # nombre maximum d'allers-retours avec les outils
-MAX_TOURS_PRO = 10           # pour Dark Pro Max
+MAX_TOURS_AGENT = 25         # pour B2K Agent
 MAX_CONTINUATIONS = 4        # si une réponse est coupée par le modèle, on la fait continuer
 SILENCE_MAX = 60             # secondes sans rien recevoir au milieu d'une réponse
 ATTENTE_RAPIDE = 7           # secondes pour commencer à répondre, sinon on change de modèle
@@ -142,9 +147,11 @@ def lien_reel(href: str) -> str:
 
 
 async def tool_web_search(query: str) -> tuple[str, str]:
-    resultats = []
-    async with httpx.AsyncClient(timeout=12, headers={"User-Agent": HTTP_UA}, follow_redirects=True) as client:
+    resultats, source = [], "DuckDuckGo"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(12, connect=4), headers={"User-Agent": HTTP_UA}, follow_redirects=True) as client:
         try:
+            if en_panne.get("duckduckgo", 0) > time.monotonic():
+                raise httpx.ConnectTimeout("mis de côté")
             res = await client.post("https://html.duckduckgo.com/html/", data={"q": query})
             for r in BeautifulSoup(res.text, "html.parser").select(".result:not(.result--ad)")[:6]:
                 titre, extrait = r.select_one("a.result__a"), r.select_one(".result__snippet")
@@ -152,9 +159,22 @@ async def tool_web_search(query: str) -> tuple[str, str]:
                     resultats.append((titre.get_text(strip=True), lien_reel(titre.get("href", "")),
                                       extrait.get_text(" ", strip=True) if extrait else ""))
         except httpx.HTTPError as e:
-            log.warning("DuckDuckGo indisponible : %s", type(e).__name__)
-        source = "web"
-        if not resultats:  # DuckDuckGo bloque parfois les serveurs : on se rabat sur Wikipédia
+            if en_panne.get("duckduckgo", 0) <= time.monotonic():
+                log.warning("DuckDuckGo indisponible : %s", type(e).__name__)
+                en_panne["duckduckgo"] = time.monotonic() + PAUSE_PANNE
+        if not resultats:  # DuckDuckGo bloque souvent les serveurs : Bing, puis Wikipédia
+            source = "Bing"
+            try:
+                res = await client.get("https://www.bing.com/search", params={"q": query, "format": "rss", "count": 8})
+                for r in BeautifulSoup(res.text, "html.parser").find_all("item")[:6]:
+                    lien = re.search(r"<link/?>\s*(https?://[^<\s]+)", str(r))
+                    if r.title and lien:
+                        resume = r.find("description")
+                        resultats.append((r.title.get_text(strip=True), html.unescape(lien[1]),
+                                          resume.get_text(" ", strip=True) if resume else ""))
+            except httpx.HTTPError as e:
+                log.warning("Bing indisponible : %s", type(e).__name__)
+        if not resultats:
             source = "Wikipédia"
             res = await client.get("https://fr.wikipedia.org/w/api.php", params={
                 "action": "query", "list": "search", "srsearch": query, "srlimit": 5, "format": "json"})
@@ -250,6 +270,8 @@ async def tool_verify_code(langage: str, code: str) -> tuple[str, str]:
 
 def titre_etape(nom: str, args: dict) -> tuple[str, str, str]:
     """(icône, texte pendant, texte une fois terminé)"""
+    if nom in github_agent.NOMS:
+        return github_agent.titre(nom, args)
     if nom == "web_search":
         q = str(args.get("query", ""))[:100]
         return "recherche", f"Recherche sur le web : {q}", f"Recherche terminée : {q}"
@@ -263,7 +285,7 @@ def titre_etape(nom: str, args: dict) -> tuple[str, str, str]:
     return "commande", nom, nom
 
 
-async def run_tool(nom: str, args: dict) -> tuple[bool, str, str]:
+async def run_tool(nom: str, args: dict, agent: github_agent.Agent | None = None) -> tuple[bool, str, str]:
     """Renvoie (réussite, texte pour le modèle, court détail affiché à l'utilisateur)."""
     try:
         if nom == "web_search":
@@ -272,6 +294,8 @@ async def run_tool(nom: str, args: dict) -> tuple[bool, str, str]:
             return True, *await tool_fetch_url(str(args.get("url", "")))
         if nom == "verify_code":
             return True, *await tool_verify_code(str(args.get("language", "")), str(args.get("code", "")))
+        if agent and nom in github_agent.NOMS:
+            return True, *await agent.executer(nom, args)
         return False, f"Outil inconnu : {nom}", "Outil inconnu"
     except httpx.HTTPStatusError as e:
         detail = f"le site a répondu {e.response.status_code}"
@@ -341,7 +365,7 @@ def nb_photos(messages: list[dict]) -> int:
     return sum(x.get("type") == "image_url" for m in messages if isinstance(m.get("content"), list) for x in m["content"])
 
 
-def demande_groq(messages: list[dict], model: str, outils: bool, reflechir: bool) -> dict:
+def demande_groq(messages: list[dict], model: str, outils: list[dict] | None, reflechir: bool) -> dict:
     """Prépare la demande pour Groq, qui limite la taille totale (question + réponse) par minute."""
     propres = []
     for m in messages:
@@ -350,7 +374,7 @@ def demande_groq(messages: list[dict], model: str, outils: bool, reflechir: bool
             m["content"] = "\n".join(x for x in texte_seul(m["content"]).split("\n") if "verify_code" not in x)
         propres.append(m)
     caracteres = taille(propres) + sum(len(json.dumps(m["tool_calls"])) for m in propres if m.get("tool_calls"))
-    reste = GROQ_TOKENS_MINUTE - caracteres // 3 - 1000 * nb_photos(propres) - (300 if outils else 0)
+    reste = GROQ_TOKENS_MINUTE - caracteres // 3 - 1000 * nb_photos(propres) - (len(json.dumps(outils)) // 4 if outils else 0)
     if reste < 1500:
         raise ErreurModele(413, "trop long pour Groq")
     payload = {"model": model, "messages": propres, "stream": True, "stream_options": {"include_usage": True},
@@ -360,11 +384,11 @@ def demande_groq(messages: list[dict], model: str, outils: bool, reflechir: bool
     else:
         payload.update(reasoning_effort="none", reasoning_format="parsed")
     if outils:
-        payload["tools"] = [t for t in TOOLS_SCHEMA if t["function"]["name"] != "verify_code"]
+        payload["tools"] = [t for t in outils if t["function"]["name"] != "verify_code"]
     return payload
 
 
-async def flux_modele(messages: list[dict], model: str, outils: bool, attente: float = SILENCE_MAX, reflechir: bool = True):
+async def flux_modele(messages: list[dict], model: str, outils: list[dict] | None, attente: float = SILENCE_MAX, reflechir: bool = True):
     """Lit la réponse au fil de l'eau : ("reflexion", texte), ("texte", texte), puis ("fin", infos)."""
     groq = model.startswith("groq:")
     cle = GROQ_API_KEY if groq else OPENROUTER_API_KEY
@@ -377,7 +401,7 @@ async def flux_modele(messages: list[dict], model: str, outils: bool, attente: f
         if not reflechir:
             payload["reasoning"] = {"enabled": False}
         if outils:
-            payload["tools"] = TOOLS_SCHEMA
+            payload["tools"] = outils
     entetes = {"Authorization": f"Bearer {cle}"}
     appels: dict[int, dict] = {}
     fin = {"raison": None, "tokens": 0, "modele": model, "reflexion": ""}
@@ -483,7 +507,7 @@ async def resumer(messages: list[dict]) -> str:
     demande = [{"role": "system", "content": PROMPT_RESUME}, {"role": "user", "content": dialogue[-600_000:]}]
     for model in ordre_modeles("rapide"):
         try:
-            morceaux = [t async for genre, t in flux_modele(demande, model, False, 30) if genre == "texte"]
+            morceaux = [t async for genre, t in flux_modele(demande, model, None, 30) if genre == "texte"]
             if "".join(morceaux).strip():
                 return "".join(morceaux).strip()
         except ErreurModele as e:
@@ -513,18 +537,23 @@ CODE = re.compile(
 
 
 def parle_de_code(messages: list[dict]) -> bool:
-    """Dark Simple : regarde les deux dernières questions pour choisir entre discussion et code."""
+    """Regarde les deux dernières questions pour choisir entre discussion et code."""
     questions = [texte_seul(m.get("content")) for m in messages if m["role"] == "user"]
     return any(CODE.search(q) for q in questions[-2:])
 
 
-def ordre_modeles(mode: str, photos: int = 0) -> list[str]:
+def ordre_modeles(mode: str, photos: int = 0, choix: str = "v52") -> list[str]:
     """Le plus adapté d'abord ; ceux qui viennent de tomber en panne passent à la fin."""
     if photos:
         liste = [*([GROQ_PHOTO] if photos <= GROQ_MAX_PHOTOS else []), *MODELES_PHOTO]
-    elif mode == "promax":  # le modèle spécialisé d'abord, avec toute sa réflexion
-        liste = [MODEL_PRIMARY, GROQ_TEXTE[0], MODEL_FALLBACK, MODEL_RAPIDE]
-    elif mode in ("expert", "code"):  # Groq commence ; si le projet est trop long, Particle continue
+        if choix == "v3":
+            liste = [*MODELES_PHOTO, GROQ_PHOTO]
+    elif mode == "agent":  # Groq en dernier : sa limite gratuite est trop petite pour lire des projets
+        liste = [MODEL_AGENT, MODEL_FALLBACK, MODEL_RAPIDE, GROQ_TEXTE[0]]
+    elif choix == "v3":  # B2K V3 : OpenRouter d'abord, Groq en secours
+        liste = [MODEL_PRIMARY, MODEL_FALLBACK, MODEL_RAPIDE] if mode == "code" else [MODEL_RAPIDE, "nvidia/nemotron-3.5-lightning:free"]
+        liste += GROQ_TEXTE
+    elif mode == "code":  # B2K V5.2 Max : Groq commence ; si le projet est trop long, OpenRouter continue
         liste = [GROQ_TEXTE[0], MODEL_PRIMARY, MODEL_FALLBACK, GROQ_TEXTE[1], MODEL_RAPIDE]
     else:
         liste = [*GROQ_TEXTE, MODEL_RAPIDE, "nvidia/nemotron-3.5-lightning:free"]
@@ -539,7 +568,35 @@ def garder_photos_recentes(messages: list[dict]) -> list[dict]:
     return [m if i in questions else {**m, "content": texte_seul(m.get("content"))} for i, m in enumerate(messages)]
 
 
-async def run_agent(messages: list[dict], choix: str = "simple", groq_seul: bool = False, perso: str = ""):
+NOMS_CHOIX = {"v3": "B2K V3", "v52": "B2K V5.2 Max", "agent": "B2K Agent"}
+ANCIENS_CHOIX = {"simple": "v3", "codage": "v52", "promax": "v52"}  # pages restées ouvertes avant la mise à jour
+
+
+def consignes_systeme(choix: str, model: str, perso: str) -> dict:
+    """Le modèle réel est indiqué à l'IA : sinon elle invente son nom quand on le lui demande."""
+    date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    service = "Groq" if model.startswith("groq:") else "OpenRouter"
+    return {"role": "system", "content": (
+        f"{SYSTEM_PROMPT}{PROMPT_AGENT if choix == 'agent' else ''}\n\n"
+        f"Ton nom : {NOMS_CHOIX[choix]}, de l'application Dark B2K. Modèle d'IA qui écrit cette réponse : "
+        f"{model.removeprefix('groq:')}, servi par {service}. Si on te demande qui tu es ou quel modèle tu utilises, "
+        f"donne exactement ces informations et rien d'autre.\n\nDate du jour : {date}.{perso}")}
+
+
+async def run_agent(messages: list[dict], choix: str = "v52", groq_seul: bool = False, perso: str = ""):
+    """Prépare le mode agent s'il est demandé, et ferme toujours sa connexion."""
+    choix = ANCIENS_CHOIX.get(choix, choix)
+    choix = choix if choix in NOMS_CHOIX else "v52"
+    agent = github_agent.Agent() if choix == "agent" else None
+    try:
+        async for evenement in _run_agent(messages, choix, groq_seul, perso, agent):
+            yield evenement
+    finally:
+        if agent:
+            await agent.fermer()
+
+
+async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: str, agent: github_agent.Agent | None):
     """Générateur d'événements SSE :
     etape (début/fin d'une action réelle), reflexion, texte, effacer, compressed, final, error."""
     debut = time.monotonic()
@@ -562,16 +619,16 @@ async def run_agent(messages: list[dict], choix: str = "simple", groq_seul: bool
                 yield sse("etape", {"id": compteur, "etat": "echec", "icone": "compression",
                                     "texte": "Compression impossible, je continue sans"})
 
-    date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     messages = garder_photos_recentes(messages)
-    working = [{"role": "system", "content": f"{SYSTEM_PROMPT}\n\nDate du jour : {date}.{perso}"}, *messages]
+    working = [{}, *messages]  # la première place est pour les consignes, propres à chaque modèle
 
     photos = nb_photos(messages)
-    # Dark Simple passe tout seul en mode code quand la question en parle
-    mode = {"codage": "expert", "promax": "promax"}.get(choix) or ("code" if parle_de_code(messages) else "rapide")
-    max_tours = MAX_TOURS_PRO if mode == "promax" else MAX_TOURS_OUTILS
+    mode = "agent" if agent else "code" if parle_de_code(messages) else "rapide"
+    max_tours = MAX_TOURS_AGENT if agent else MAX_TOURS_OUTILS
+    # L'agent ne lit pas de page web : une page piégée pourrait lui donner des ordres
+    schema = [*TOOLS_SCHEMA[:1], *github_agent.OUTILS] if agent else TOOLS_SCHEMA
     code = mode != "rapide" and not photos
-    modeles = ordre_modeles(mode, photos)
+    modeles = ordre_modeles(mode, photos, choix)
     if groq_seul:
         modeles = [m for m in modeles if m.startswith("groq:")] + ([GROQ_PHOTO] if GROQ_API_KEY else [])
         if not modeles:
@@ -591,6 +648,7 @@ async def run_agent(messages: list[dict], choix: str = "simple", groq_seul: bool
             continue
         outils = True
         reflechir = code
+        working[0] = consignes_systeme(choix, model, perso)
         # Le dernier de la liste a plus de temps : il n'y a plus personne derrière
         delai = attente if rang + 1 < len(modeles) else SILENCE_MAX
         while True:
@@ -604,7 +662,7 @@ async def run_agent(messages: list[dict], choix: str = "simple", groq_seul: bool
                     # Si on reprend au milieu d'un bloc de code, on retire un éventuel ``` rouvert par erreur
                     en_attente = "" if reponse.count("```") % 2 else None
                     fin = None
-                    async for genre, valeur in flux_modele(envoi, model, avec_outils, delai, reflechir):
+                    async for genre, valeur in flux_modele(envoi, model, schema if avec_outils else None, delai, reflechir):
                         if genre == "reflexion":
                             yield sse("reflexion", {"texte": valeur})
                         elif genre == "outil":
@@ -646,7 +704,7 @@ async def run_agent(messages: list[dict], choix: str = "simple", groq_seul: bool
                             icone, pendant, termine = titre_etape(nom, args)
                             compteur += 1
                             yield sse("etape", {"id": compteur, "etat": "en_cours", "icone": icone, "texte": pendant})
-                            reussi, resultat, detail = await run_tool(nom, args)
+                            reussi, resultat, detail = await run_tool(nom, args, agent)
                             yield sse("etape", {"id": compteur, "etat": "ok" if reussi else "echec", "icone": icone,
                                                 "texte": termine if reussi else pendant, "detail": detail})
                             nouveaux.append({"role": "tool", "tool_call_id": appel["id"], "content": resultat})
@@ -660,6 +718,8 @@ async def run_agent(messages: list[dict], choix: str = "simple", groq_seul: bool
                     if not reponse.strip():
                         raise ErreurModele(502, "réponse vide")
                     en_panne.pop(model, None)
+                    if agent:
+                        reponse += await agent.proposer()
                     yield sse("final", {"text": reponse, "model": fin["modele"], "tokens": tokens or None,
                                         "seconds": round(time.monotonic() - debut, 1)})
                     return
@@ -688,6 +748,8 @@ async def run_agent(messages: list[dict], choix: str = "simple", groq_seul: bool
         if rang + 1 < len(modeles):
             yield sse("activite", {"texte": "Je passe à une autre IA"})
 
+    if agent and agent.modifies and not acquis:
+        acquis = "Je n'ai pas pu finir : les IA gratuites sont occupées. Voici ce qui est déjà fait." + await agent.proposer()
     if acquis:  # personne n'a pu continuer : on garde au moins ce qui est écrit
         texte = acquis + ("\n```" if acquis.count("```") % 2 else "") + "\n\n*Réponse coupée : écris « continue » pour la suite.*"
         yield sse("final", {"text": texte, "model": "", "tokens": tokens or None, "seconds": round(time.monotonic() - debut, 1)})
@@ -822,6 +884,13 @@ async def verifier_groq() -> str:
     return {200: "ok", 401: "Groq refuse la clé : crée-en une nouvelle."}.get(res.status_code, f"erreur {res.status_code}")
 
 
+async def verifier_recherche() -> str:
+    try:
+        return (await tool_web_search("Python"))[1]
+    except httpx.HTTPError as e:
+        return f"en panne ({type(e).__name__})"
+
+
 async def reparer_webhook(forcer: bool = False) -> dict:
     """Vérifie que Telegram envoie bien les messages ici, et corrige sinon."""
     if not TELEGRAM_API:
@@ -932,7 +1001,7 @@ async def generer_code(req: Code, request: Request):
 
 class ChatRequest(BaseModel):
     messages: list[dict]
-    model: str = "simple"
+    model: str = "v52"
     nom: str = ""
     consignes: str = ""
 
@@ -959,12 +1028,15 @@ async def chat_stream(req: ChatRequest, request: Request):
         if not compte:
             raise HTTPException(status_code=401, detail="Session expirée. Recharge la page, avec les cookies autorisés.")
         if compte["role"] == "essai":
-            if req.model == "promax":
-                raise HTTPException(status_code=402, detail="Dark Pro Max est réservé à l'accès à vie.")
             if acces.restants(compte) <= 0:
                 raise HTTPException(status_code=402, detail=f"Tes {acces.ESSAIS} essais gratuits sont terminés.")
             acces.compter(compte["id"], compte["n"])
             compter = True
+    if req.model == "agent":
+        if not compte or compte["role"] != "admin":
+            raise HTTPException(status_code=403, detail="B2K Agent est réservé à l'administrateur.")
+        if not github_agent.TOKEN:
+            raise HTTPException(status_code=400, detail="GITHUB_TOKEN manque dans Render > Environment.")
     source = run_agent(req.messages, req.model, perso=flux_perso)
     if compter:
         source = rembourser_si_echec(source, compte["id"])
@@ -1153,6 +1225,6 @@ async def repondre_telegram(chat_id: int, text: str) -> None:
 async def telegram_set_webhook():
     """À ouvrir dans le navigateur : répare le bot Telegram et dit ce qui ne va pas."""
     try:
-        return {**await reparer_webhook(True), "groq": await verifier_groq()}
+        return {**await reparer_webhook(True), "groq": await verifier_groq(), "recherche": await verifier_recherche()}
     except httpx.HTTPError as e:
         return {"ok": False, "probleme": f"Connexion impossible ({type(e).__name__}). Réessaie dans une minute."}
