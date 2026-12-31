@@ -517,10 +517,8 @@ def ordre_modeles(mode: str, photos: int = 0) -> list[str]:
     """Le plus adapté d'abord ; ceux qui viennent de tomber en panne passent à la fin."""
     if photos:
         liste = [*([GROQ_PHOTO] if photos <= GROQ_MAX_PHOTOS else []), *MODELES_PHOTO]
-    elif mode == "expert":
-        liste = [MODEL_PRIMARY, MODEL_FALLBACK, *GROQ_TEXTE, MODEL_RAPIDE]
-    elif mode == "code":
-        liste = [GROQ_TEXTE[0], MODEL_PRIMARY, MODEL_FALLBACK, MODEL_RAPIDE]
+    elif mode in ("expert", "code"):  # Groq commence ; si le projet est trop long, Particle continue
+        liste = [GROQ_TEXTE[0], MODEL_PRIMARY, MODEL_FALLBACK, GROQ_TEXTE[1], MODEL_RAPIDE]
     else:
         liste = [*GROQ_TEXTE, MODEL_RAPIDE, "nvidia/nemotron-3.5-lightning:free"]
     liste = [m for m in dict.fromkeys((*liste, MODEL_DERNIER_RECOURS)) if GROQ_API_KEY or not m.startswith("groq:")]
@@ -726,7 +724,10 @@ def split_markdown_blocks(text: str) -> list[tuple[str, str, str]]:
         cloture = ligne is not None and ligne.strip().startswith("```")
         if ligne is None or cloture:
             contenu = "\n".join(lignes)
-            if contenu.strip():
+            if dans_code and langue.lower() == "dialogue":  # un dialogue reste du texte, avec les prénoms en gras
+                contenu = re.sub(r"^\s*\**([^:*\n]{1,30}?)\s*:\**\s*", r"**\1 :** ", contenu, flags=re.M)
+                parts.append(("text", contenu.strip(), ""))
+            elif contenu.strip():
                 parts.append(("code", contenu, langue) if dans_code else ("text", contenu.strip(), ""))
             lignes = []
             if cloture:

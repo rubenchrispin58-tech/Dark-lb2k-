@@ -117,6 +117,15 @@
   .code code { font: inherit; }
   .c-com { color: #7d7d88; } .c-chaine { color: #8fd18b; } .c-mot { color: #ff7885; } .c-nb { color: #f0b169; }
 
+  .dialogue { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; }
+  .dialogue > div { max-width: 85%; padding: 8px 14px 10px; border-radius: 18px 18px 18px 6px; background: var(--panneau-2); border: 1px solid var(--trait); overflow-wrap: anywhere; }
+  .dialogue > .toi { align-self: flex-end; background: var(--rouge-sombre); border-color: #5a1820; border-radius: 18px 18px 6px 18px; }
+  .dialogue b { display: block; font-size: 13px; color: #ff8a94; }
+  .dialogue em { color: var(--discret); }
+  .phrase { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 12px; padding: 8px 6px 8px 14px; border-left: 3px solid var(--rouge); background: var(--panneau); border-radius: 0 12px 12px 0; }
+  .phrase span { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .phrase button { padding: 4px 8px; color: var(--discret); } .phrase svg { width: 17px; height: 17px; display: block; }
+
   .panne { border: 1px solid #5a1820; background: #1a0c0e; border-radius: 16px; padding: 14px 16px; }
   .panne p { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; }
   .panne div { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -348,6 +357,31 @@
     pre.append(c); bloc.append(tete, pre);
     return bloc;
   }
+  // Répliques avec le prénom de chacun ; « Toi » est à droite, comme dans une messagerie
+  function blocDialogue(lignes) {
+    const boite = creer("div", "dialogue");
+    for (const l of lignes) {
+      if (!l.trim()) continue;
+      const m = l.trim().match(/^\**([^:*]{1,30}?)\s*:\**\s*(.*)$/);
+      if (!m) {
+        if (boite.lastChild) boite.lastChild.insertAdjacentHTML("beforeend", "<br>" + enLigne(l.trim()));
+        else boite.append(creer("div", "", l.trim()));
+        continue;
+      }
+      const nom = /^(toi|vous|moi)$/i.test(m[1]) ? "Toi" : m[1], bulle = creer("div", nom === "Toi" ? "toi" : "");
+      bulle.innerHTML = `<b>${proteger(nom)}</b>${enLigne(m[2])}`;
+      boite.append(bulle);
+    }
+    return boite;
+  }
+  // Une simple phrase que l'IA a mise par erreur dans un bloc de code
+  const estPhrase = (code, langue, nom) => !nom && /^(texte?|text|txt|)$/i.test(langue) && code.split("\n").length <= 6
+    && /^["«“\s]*[A-ZÀ-Ý]/.test(code) && code.trim().split(/\s+/).length >= 3 && !/[={}<>;$\\|]|:\/\/|^\s*[#\-/]/m.test(code);
+  function blocPhrase(texte) {
+    const b = creer("div", "phrase");
+    b.append(creer("span", "", texte.trim()), boutonIcone("copier", "Copier la phrase", (x) => copier(texte.trim(), x)));
+    return b;
+  }
   const cellules = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((x) => x.trim());
   function mettreEnForme(texte, fini) {
     const sortie = document.createDocumentFragment(), lignes = texte.split("\n");
@@ -366,7 +400,8 @@
           if (new RegExp("^\\s*`{" + m[2].length + ",}\\s*$").test(lignes[i])) { ferme = true; break; }
           code.push(lignes[i].slice(Math.min(retrait, lignes[i].search(/\S|$/))));
         }
-        sortie.append(blocCode(code.join("\n"), m[3], nom, fini || ferme));
+        const brut = code.join("\n");
+        sortie.append(/^dialogue$/i.test(m[3]) ? blocDialogue(code) : estPhrase(brut, m[3], nom) ? blocPhrase(brut) : blocCode(brut, m[3], nom, fini || ferme));
         dernierTexte = "";
         continue;
       }
@@ -408,7 +443,7 @@
     if (!("speechSynthesis" in window)) return avis("La lecture audio n'est pas disponible dans ce navigateur.");
     if (lecture && lecture.bouton === bouton) return taire();
     taire();
-    const propre = texte.replace(/```[\s\S]*?(```|$)/g, "\nLe code est affiché à l'écran.\n")
+    const propre = texte.replace(/```dialogue\n([\s\S]*?)(```|$)/gi, "$1").replace(/```[\s\S]*?(```|$)/g, "\nLe code est affiché à l'écran.\n")
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/https?:\/\/\S+/g, "un lien")
       .replace(/^[\s|:-]+$/gm, "").replace(/[*`#>]/g, "").replace(/\|/g, ", ").replace(/\p{Extended_Pictographic}/gu, "").trim();
     // Des phrases courtes : les navigateurs coupent les textes trop longs
