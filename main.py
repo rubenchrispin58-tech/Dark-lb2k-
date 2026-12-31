@@ -8,8 +8,7 @@ Variables d'environnement :
   TELEGRAM_BOT_TOKEN        (obligatoire pour la partie Telegram)
   APP_URL                   (URL publique du service ; configure le webhook Telegram au démarrage)
   TELEGRAM_WEBHOOK_SECRET   (facultatif, recommandé : refuse les faux messages Telegram)
-  MODEL_PRIMARY             (facultatif)
-  MODEL_FALLBACK            (facultatif)
+  MODEL_RAPIDE, MODEL_PRIMARY, MODEL_FALLBACK   (facultatifs : discussion, code, secours)
 """
 
 import os
@@ -41,6 +40,7 @@ from prompts import (
     PROMPT_CONTINUER,
     TELEGRAM_WELCOME,
     TELEGRAM_RESET_REPLY,
+    TELEGRAM_SUPPORT,
     TELEGRAM_TEXTE_SEUL,
 )
 
@@ -52,6 +52,7 @@ log = logging.getLogger("bot")
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
+MODEL_RAPIDE = os.environ.get("MODEL_RAPIDE", "nvidia/nemotron-3.5-super-vl:free").strip()
 MODEL_PRIMARY = os.environ.get("MODEL_PRIMARY", "particle-ai/particle-1:free").strip()
 MODEL_FALLBACK = os.environ.get("MODEL_FALLBACK", "z-ai/glm-5.3:free").strip()
 MODEL_DERNIER_RECOURS = "openrouter/free"  # OpenRouter choisit lui-même un modèle gratuit disponible
@@ -63,7 +64,10 @@ TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}" if TELEGRAM_B
 MAX_IMAGES_PER_MESSAGE = 5
 MAX_TOURS_OUTILS = 6         # nombre maximum d'allers-retours avec les outils
 MAX_CONTINUATIONS = 4        # si une réponse est coupée par le modèle, on la fait continuer
-SILENCE_MAX = 90             # secondes sans rien recevoir du modèle avant de passer au suivant
+SILENCE_MAX = 60             # secondes sans rien recevoir au milieu d'une réponse
+ATTENTE_RAPIDE = 7           # secondes pour commencer à répondre, sinon on change de modèle
+ATTENTE_CODE = 15
+PAUSE_PANNE = 600            # un modèle en panne est mis de côté pendant 10 minutes
 COMPRESSION_SEUIL = 160_000  # taille (en caractères) à partir de laquelle on compresse
 COMPRESSION_GARDE = 50_000   # taille des messages récents gardés mot pour mot
 
@@ -72,6 +76,8 @@ MAX_HISTORY_MESSAGES = 200
 MAX_TRACKED_CHATS = 200
 telegram_histories: "OrderedDict[int, list]" = OrderedDict()
 telegram_verrous: dict[int, asyncio.Lock] = {}
+en_panne: dict[str, float] = {}  # modèle -> heure jusqu'à laquelle on l'évite
+_client: httpx.AsyncClient | None = None
 
 
 def _remember(chat_id: int, role: str, content: Any) -> None:
@@ -306,66 +312,84 @@ def expliquer(code: int, detail: str = "") -> str:
     return connues.get(code) or f"erreur {code} {detail[:120]}".strip()
 
 
-async def flux_openrouter(messages: list[dict], model: str, outils: bool):
+def client_openrouter() -> httpx.AsyncClient:
+    """Une seule connexion gardée ouverte : chaque réponse démarre plus vite."""
+    global _client
+    if _client is None:
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(SILENCE_MAX, connect=10))
+    return _client
+
+
+async def flux_openrouter(messages: list[dict], model: str, outils: bool, attente: float = SILENCE_MAX, reflechir: bool = True):
     """Lit la réponse au fil de l'eau : ("reflexion", texte), ("texte", texte), puis ("fin", infos)."""
     if not OPENROUTER_API_KEY:
         raise ErreurModele(401, "clé absente")
     payload = {"model": model, "messages": messages, "stream": True, "usage": {"include": True}}
+    if not reflechir:
+        payload["reasoning"] = {"enabled": False}
     if outils:
         payload["tools"] = TOOLS_SCHEMA
     entetes = {"Authorization": f"Bearer {OPENROUTER_API_KEY}"}
     appels: dict[int, dict] = {}
     fin = {"raison": None, "tokens": 0, "modele": model, "reflexion": ""}
-    dernier = time.monotonic()
+    client = client_openrouter()
+    res = None
+    limite = time.monotonic() + attente  # repoussée à chaque mot reçu
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(SILENCE_MAX, connect=15)) as client:
-            async with client.stream("POST", OPENROUTER_URL, headers=entetes, json=payload) as res:
-                if res.status_code != 200:
-                    corps = (await res.aread()).decode(errors="replace")
-                    raise ErreurModele(res.status_code, corps[:300])
-                async for ligne in res.aiter_lines():
-                    # OpenRouter envoie des lignes « : PROCESSING » : la connexion vit, mais rien n'avance
-                    if time.monotonic() - dernier > SILENCE_MAX:
-                        raise ErreurModele(408, "silence")
-                    if not ligne.startswith("data:"):
-                        continue
-                    brut = ligne[5:].strip()
-                    if brut == "[DONE]":
-                        break
-                    try:
-                        data = json.loads(brut)
-                    except json.JSONDecodeError:
-                        continue
-                    if data.get("error"):
-                        err = data["error"]
-                        code = err.get("code")
-                        raise ErreurModele(code if isinstance(code, int) else 502, str(err.get("message", "")))
-                    dernier = time.monotonic()
-                    fin["modele"] = data.get("model") or fin["modele"]
-                    if data.get("usage"):
-                        fin["tokens"] = data["usage"].get("total_tokens") or 0
-                    for choix in data.get("choices") or []:
-                        delta = choix.get("delta") or {}
-                        fin["raison"] = choix.get("finish_reason") or fin["raison"]
-                        pensee = delta.get("reasoning") or delta.get("reasoning_content")
-                        if pensee:
-                            fin["reflexion"] += pensee
-                            yield "reflexion", pensee
-                        if delta.get("content"):
-                            yield "texte", delta["content"]
-                        for a in delta.get("tool_calls") or []:
-                            nouveau = a.get("index", 0) not in appels
-                            c = appels.setdefault(a.get("index", 0), {"id": "", "nom": "", "args": ""})
-                            c["id"] = a.get("id") or c["id"]
-                            f = a.get("function") or {}
-                            c["nom"] = c["nom"] or f.get("name") or ""
-                            c["args"] += f.get("arguments") or ""
-                            if nouveau:
-                                yield "outil", c["nom"]
-    except httpx.TimeoutException:
+        requete = client.build_request("POST", OPENROUTER_URL, headers=entetes, json=payload)
+        res = await asyncio.wait_for(client.send(requete, stream=True), attente)
+        if res.status_code != 200:
+            corps = (await asyncio.wait_for(res.aread(), 10)).decode(errors="replace")
+            raise ErreurModele(res.status_code, corps[:600])
+        lignes = res.aiter_lines()
+        while True:
+            try:
+                ligne = await asyncio.wait_for(anext(lignes), max(0.1, limite - time.monotonic()))
+            except StopAsyncIteration:
+                break
+            if not ligne.startswith("data:"):
+                continue
+            brut = ligne[5:].strip()
+            if brut == "[DONE]":
+                break
+            try:
+                data = json.loads(brut)
+            except json.JSONDecodeError:
+                continue
+            if data.get("error"):
+                err = data["error"]
+                code = err.get("code")
+                raise ErreurModele(code if isinstance(code, int) else 502, str(err.get("message", "")))
+            fin["modele"] = data.get("model") or fin["modele"]
+            if data.get("usage"):
+                fin["tokens"] = data["usage"].get("total_tokens") or 0
+            for choix in data.get("choices") or []:
+                delta = choix.get("delta") or {}
+                if any(delta.get(k) for k in ("content", "reasoning", "reasoning_content", "tool_calls")):
+                    limite = time.monotonic() + SILENCE_MAX
+                fin["raison"] = choix.get("finish_reason") or fin["raison"]
+                pensee = delta.get("reasoning") or delta.get("reasoning_content")
+                if pensee:
+                    fin["reflexion"] += pensee
+                    yield "reflexion", pensee
+                if delta.get("content"):
+                    yield "texte", delta["content"]
+                for a in delta.get("tool_calls") or []:
+                    nouveau = a.get("index", 0) not in appels
+                    c = appels.setdefault(a.get("index", 0), {"id": "", "nom": "", "args": ""})
+                    c["id"] = a.get("id") or c["id"]
+                    f = a.get("function") or {}
+                    c["nom"] = c["nom"] or f.get("name") or ""
+                    c["args"] += f.get("arguments") or ""
+                    if nouveau:
+                        yield "outil", c["nom"]
+    except (asyncio.TimeoutError, httpx.TimeoutException):
         raise ErreurModele(408, "délai dépassé")
     except httpx.HTTPError as e:
         raise ErreurModele(502, type(e).__name__)
+    finally:
+        if res is not None:
+            await res.aclose()
     if fin["raison"] is None and not appels:
         raise ErreurModele(502, "flux coupé avant la fin")
     if fin["raison"] == "error":
@@ -408,9 +432,9 @@ def point_de_coupe(messages: list[dict]) -> int:
 async def resumer(messages: list[dict]) -> str:
     dialogue = "\n\n".join(f"### {m['role']}\n{texte_seul(m.get('content'))}" for m in messages)
     demande = [{"role": "system", "content": PROMPT_RESUME}, {"role": "user", "content": dialogue[-600_000:]}]
-    for model in dict.fromkeys((MODEL_PRIMARY, MODEL_FALLBACK, MODEL_DERNIER_RECOURS)):
+    for model in ordre_modeles(False):
         try:
-            morceaux = [t async for genre, t in flux_openrouter(demande, model, False) if genre == "texte"]
+            morceaux = [t async for genre, t in flux_openrouter(demande, model, False, 30) if genre == "texte"]
             if "".join(morceaux).strip():
                 return "".join(morceaux).strip()
         except ErreurModele as e:
@@ -434,7 +458,25 @@ def sans_outils(messages: list[dict]) -> list[dict]:
     return propres
 
 
-async def run_agent(messages: list[dict], choix: str = "primary"):
+CODE = re.compile(
+    r"```|\b(code|coder|codes?|script|javascript|js|python|html|css|php|java|sql|api|bot|github|render|deplo\w*|déplo\w*|"
+    r"bug|erreur|error|fonction|function|site|appli\w*|programme|node|json|serveur|server|terminal|commande|corrige\w*)\b", re.I)
+
+
+def parle_de_code(messages: list[dict]) -> bool:
+    """Mode Auto : regarde les deux dernières questions pour choisir entre discussion et code."""
+    questions = [texte_seul(m.get("content")) for m in messages if m["role"] == "user"]
+    return any(CODE.search(q) for q in questions[-2:])
+
+
+def ordre_modeles(code: bool) -> list[str]:
+    """Le plus adapté d'abord ; ceux qui viennent de tomber en panne passent à la fin."""
+    liste = (MODEL_PRIMARY, MODEL_FALLBACK, MODEL_RAPIDE) if code else (MODEL_RAPIDE, "nvidia/nemotron-3.5-lightning:free")
+    maintenant = time.monotonic()
+    return sorted(dict.fromkeys((*liste, MODEL_DERNIER_RECOURS)), key=lambda m: en_panne.get(m, 0) > maintenant)
+
+
+async def run_agent(messages: list[dict], choix: str = "auto"):
     """Générateur d'événements SSE :
     etape (début/fin d'une action réelle), reflexion, texte, effacer, compressed, final, error."""
     debut = time.monotonic()
@@ -460,14 +502,17 @@ async def run_agent(messages: list[dict], choix: str = "primary"):
     date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     working = [{"role": "system", "content": f"{SYSTEM_PROMPT}\n\nDate du jour : {date}."}, *messages]
 
-    premier, second = (MODEL_FALLBACK, MODEL_PRIMARY) if choix == "fallback" else (MODEL_PRIMARY, MODEL_FALLBACK)
-    modeles = list(dict.fromkeys((premier, second, MODEL_DERNIER_RECOURS)))
+    code = choix == "code" or (choix != "rapide" and parle_de_code(messages))
+    modeles, attente = ordre_modeles(code), ATTENTE_CODE if code else ATTENTE_RAPIDE
     echecs: list[tuple[str, int, str]] = []
     tokens = 0
     tours = 0
 
     for rang, model in enumerate(modeles):
         outils = True
+        reflechir = code
+        # Le dernier de la liste a plus de temps : il n'y a plus personne derrière
+        delai = attente if rang + 1 < len(modeles) else SILENCE_MAX
         while True:
             reponse = ""          # texte déjà montré à l'utilisateur
             continuations = 0
@@ -480,7 +525,7 @@ async def run_agent(messages: list[dict], choix: str = "primary"):
                     # Si on reprend au milieu d'un bloc de code, on retire un éventuel ``` rouvert par erreur
                     en_attente = "" if reponse.count("```") % 2 else None
                     fin = None
-                    async for genre, valeur in flux_openrouter(envoi, model, avec_outils):
+                    async for genre, valeur in flux_openrouter(envoi, model, avec_outils, delai, reflechir):
                         if genre == "reflexion":
                             yield sse("reflexion", {"texte": valeur})
                         elif genre == "outil":
@@ -534,6 +579,7 @@ async def run_agent(messages: list[dict], choix: str = "primary"):
                         continue
                     if not reponse.strip():
                         raise ErreurModele(502, "réponse vide")
+                    en_panne.pop(model, None)
                     yield sse("final", {"text": reponse, "model": fin["modele"], "tokens": tokens or None,
                                         "seconds": round(time.monotonic() - debut, 1)})
                     return
@@ -541,18 +587,24 @@ async def run_agent(messages: list[dict], choix: str = "primary"):
                 log.warning("Échec avec %s (outils=%s) : %s %s", model, outils, e.code, e.message)
                 if reponse:
                     yield sse("effacer", {})
+                if not reflechir and e.code == 400:
+                    reflechir = True  # certains modèles refusent qu'on coupe leur réflexion
+                    continue
                 if outils and e.code in (400, 404, 422):
                     outils = False  # ce modèle n'accepte peut-être pas les outils : on réessaie sans
                     continue
                 echecs.append((model, e.code, e.message))
                 break
-        if echecs[-1][1] == 401:
+        code_erreur, detail = echecs[-1][1:]
+        if code_erreur == 401:
             break
+        if code_erreur == 429 and "per-day" in detail:
+            yield sse("error", {"text": "La limite gratuite d'OpenRouter pour aujourd'hui est atteinte. Elle se remet à zéro à minuit UTC."})
+            return
+        if code_erreur not in (400, 413):  # ces erreurs viennent de la demande, pas du modèle
+            en_panne[model] = time.monotonic() + PAUSE_PANNE
         if rang + 1 < len(modeles):
-            compteur += 1
-            yield sse("etape", {"id": compteur, "etat": "echec", "icone": "modele",
-                                "texte": f"{model} n'a pas répondu, j'essaie {modeles[rang + 1]}",
-                                "detail": expliquer(echecs[-1][1])})
+            yield sse("activite", {"texte": "Ce modèle est lent, j'en prends un autre"})
 
     lignes = [f"- {m} : {expliquer(c, d)}" for m, c, d in echecs]
     yield sse("error", {"text": "Aucune IA n'a pu répondre.\n" + "\n".join(lignes)})
@@ -591,32 +643,22 @@ async def tg_api(method: str, **payload) -> dict:
     return data
 
 
-def split_markdown_blocks(text: str) -> list[tuple[str, str]]:
-    """Découpe en segments (type, contenu) : 'text' ou 'code'."""
-    parts, in_code = [], False
-    lines = text.split("\n")
-    code_lines = []
-    text_lines = []
-    for line in lines:
-        if line.strip().startswith("```"):
-            if not in_code:
-                if text_lines:
-                    parts.append(("text", "\n".join(text_lines).strip()))
-                    text_lines = []
-                in_code = True
-                code_lines = []
-            else:
-                parts.append(("code", "\n".join(code_lines)))
-                in_code = False
-        elif in_code:
-            code_lines.append(line)
+def split_markdown_blocks(text: str) -> list[tuple[str, str, str]]:
+    """Découpe en segments (type, contenu, langage) : 'text' ou 'code'."""
+    parts, lignes, langue, dans_code = [], [], "", False
+    for ligne in [*text.split("\n"), None]:
+        cloture = ligne is not None and ligne.strip().startswith("```")
+        if ligne is None or cloture:
+            contenu = "\n".join(lignes)
+            if contenu.strip():
+                parts.append(("code", contenu, langue) if dans_code else ("text", contenu.strip(), ""))
+            lignes = []
+            if cloture:
+                dans_code = not dans_code
+                langue = re.sub(r"[^\w+-]", "", ligne.strip().strip("`").split(" ")[0])
         else:
-            text_lines.append(line)
-    if text_lines:
-        parts.append(("text", "\n".join(text_lines).strip()))
-    if in_code and code_lines:
-        parts.append(("code", "\n".join(code_lines)))
-    return [p for p in parts if p[1].strip()]
+            lignes.append(ligne)
+    return parts
 
 
 def escape_html(s: str) -> str:
@@ -649,29 +691,80 @@ def html_telegram(texte: str) -> str:
     return "".join(morceaux)
 
 
+EXTENSIONS = {"javascript": "js", "python": "py", "typescript": "ts", "bash": "sh", "shell": "sh", "text": "txt", "": "txt"}
+
+
+async def envoyer_fichier(chat_id: int, nom: str, contenu: str) -> dict:
+    async with httpx.AsyncClient(timeout=30) as client:
+        res = await client.post(f"{TELEGRAM_API}/sendDocument", data={"chat_id": str(chat_id)},
+                                files={"document": (nom, contenu.encode("utf-8"), "text/plain")})
+    return res.json()
+
+
 async def send_telegram_reply(chat_id: int, text: str) -> None:
-    """Envoie la réponse en plusieurs messages : le code à part, pour qu'un copier-coller
-    sur un bloc de code ne récupère que le code, pas le texte autour."""
-    for kind, content in split_markdown_blocks(text):
-        for morceau in decouper(content):
-            if kind == "code":
-                await tg_api("sendMessage", chat_id=chat_id, text=f"<pre><code>{escape_html(morceau)}</code></pre>", parse_mode="HTML")
+    """Le texte et chaque script partent dans des messages séparés : copier un script ne copie que lui.
+    Un script trop long pour un seul message est envoyé en fichier, pour rester entier."""
+    avant = ""
+    for genre, contenu, langue in split_markdown_blocks(text):
+        if genre == "code" and len(contenu) > 4000:
+            nom = re.search(r"([\w.-]+\.[a-z0-9]{1,5})[`*:\s]*$", avant, re.I)
+            nom = nom[1] if nom else "script." + EXTENSIONS.get(langue.lower(), langue.lower() or "txt")
+            if (await envoyer_fichier(chat_id, nom, contenu)).get("ok"):
+                continue
+        for morceau in decouper(contenu):
+            if genre == "code":
+                classe = f' class="language-{langue}"' if langue else ""
+                html = f"<pre><code{classe}>{escape_html(morceau)}</code></pre>"
             else:
-                envoi = await tg_api("sendMessage", chat_id=chat_id, text=html_telegram(morceau), parse_mode="HTML")
-                if not envoi.get("ok"):
-                    await tg_api("sendMessage", chat_id=chat_id, text=morceau)
+                html, avant = html_telegram(morceau), morceau
+            envoi = await tg_api("sendMessage", chat_id=chat_id, text=html, parse_mode="HTML")
+            if not envoi.get("ok"):
+                await tg_api("sendMessage", chat_id=chat_id, text=morceau)
 
 
 # ==================== CYCLE DE VIE ====================
+async def reparer_webhook() -> dict:
+    """Vérifie que Telegram envoie bien les messages ici, et corrige sinon."""
+    if not TELEGRAM_API:
+        return {"ok": False, "probleme": "TELEGRAM_BOT_TOKEN manque dans Render > Environment."}
+    if not APP_URL:
+        return {"ok": False, "probleme": "APP_URL manque dans Render > Environment."}
+    moi = await tg_api("getMe")
+    if not moi.get("ok"):
+        return {"ok": False, "probleme": "Telegram refuse le token : recopie celui de @BotFather dans TELEGRAM_BOT_TOKEN."}
+    adresse = f"{APP_URL}/telegram/webhook"
+    infos = (await tg_api("getWebhookInfo")).get("result", {})
+    etat = {"ok": True, "bot": "@" + moi["result"].get("username", ""), "messages_en_attente": infos.get("pending_update_count", 0)}
+    # On renvoie aussi le réglage après une erreur 401 : le mot de passe secret a pu changer
+    if infos.get("url") != adresse or "401" in infos.get("last_error_message", ""):
+        if infos.get("url") == "":
+            log.warning("Webhook absent. S'il disparaît souvent, un autre programme utilise le même token.")
+        res = await tg_api("setWebhook", url=adresse, secret_token=TELEGRAM_WEBHOOK_SECRET or None,
+                           allowed_updates=["message", "edited_message"])
+        if not res.get("ok"):
+            return {**etat, "ok": False, "probleme": f"Telegram a refusé l'adresse : {res.get('description')}"}
+        etat["repare"] = True
+    elif infos.get("last_error_message"):
+        etat["derniere_erreur"] = infos["last_error_message"]
+    return etat
+
+
+async def surveiller_telegram():
+    """Au démarrage puis toutes les 10 minutes, pour que le bot tienne dans la durée."""
+    while True:
+        try:
+            etat = await reparer_webhook()
+            log.info("Telegram : %s", etat)
+        except Exception as e:
+            log.warning("Vérification de Telegram impossible : %s", type(e).__name__)
+        await asyncio.sleep(600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if TELEGRAM_API and APP_URL:
-        try:
-            await tg_api("setWebhook", url=f"{APP_URL}/telegram/webhook", secret_token=TELEGRAM_WEBHOOK_SECRET or None)
-            log.info("Webhook Telegram configuré sur %s", APP_URL)
-        except Exception as e:
-            log.warning("Configuration automatique du webhook impossible : %s", e)
+    tache = asyncio.create_task(surveiller_telegram())
     yield
+    tache.cancel()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -682,19 +775,14 @@ async def index():
     return FileResponse("webapp/index.html")
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])  # UptimeRobot utilise HEAD
 async def health():
     return {"status": "ok"}
 
 
-@app.get("/api/config")
-async def config():
-    """Noms des modèles, affichés dans le sélecteur de l'interface."""
-    return {"primary": MODEL_PRIMARY, "fallback": MODEL_FALLBACK}
-
 class ChatRequest(BaseModel):
     messages: list[dict]
-    model: str = "primary"
+    model: str = "auto"
 
 
 @app.post("/api/chat/stream")
@@ -718,12 +806,16 @@ async def telegram_webhook(request: Request, taches: BackgroundTasks, x_telegram
         return {"ok": True}
 
     chat_id = message["chat"]["id"]
-    text = message.get("text", "")
+    text = message.get("text", "").strip()
+    commande = text.split()[0].split("@")[0].lower() if text else ""
 
-    if text == "/start":
+    if commande in ("/start", "/help"):
         await tg_api("sendMessage", chat_id=chat_id, text=TELEGRAM_WELCOME)
         return {"ok": True}
-    if text == "/reset":
+    if commande == "/support":
+        await tg_api("sendMessage", chat_id=chat_id, text=TELEGRAM_SUPPORT)
+        return {"ok": True}
+    if commande == "/reset":
         telegram_histories.pop(chat_id, None)
         await tg_api("sendMessage", chat_id=chat_id, text=TELEGRAM_RESET_REPLY)
         return {"ok": True}
@@ -785,9 +877,5 @@ async def repondre_telegram(chat_id: int, text: str) -> None:
 
 @app.get("/telegram/set_webhook")
 async def telegram_set_webhook():
-    # L'adresse vient toujours du serveur : sinon n'importe qui pourrait détourner le bot
-    if not APP_URL:
-        raise HTTPException(status_code=400, detail="Définissez APP_URL dans Render.")
-    if not TELEGRAM_API:
-        raise HTTPException(status_code=500, detail="TELEGRAM_BOT_TOKEN manquant côté serveur.")
-    return await tg_api("setWebhook", url=f"{APP_URL}/telegram/webhook", secret_token=TELEGRAM_WEBHOOK_SECRET or None)
+    """À ouvrir dans le navigateur : répare le bot Telegram et dit ce qui ne va pas."""
+    return await reparer_webhook()

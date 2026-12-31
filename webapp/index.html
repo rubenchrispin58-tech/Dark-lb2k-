@@ -2,9 +2,10 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0a0a0b">
-<title>ActGPT</title>
+<meta name="apple-mobile-web-app-title" content="Dark b2k">
+<title>Dark b2k</title>
 <style>
   :root {
     --rouge: #ff2d3f; --rouge-sombre: #3a0d13; --fond: #0a0a0b; --panneau: #131315; --panneau-2: #1c1c1f;
@@ -12,21 +13,23 @@
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; background: var(--fond); color: var(--texte);
+  /* Page fixe : seule la discussion défile */
+  html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; background: var(--fond); color: var(--texte);
     font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  body { display: flex; overflow: hidden; }
+  body { display: flex; position: fixed; inset: 0; height: var(--haut, 100dvh); }
+  button, select { touch-action: manipulation; }
   button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
   button:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--rouge); outline-offset: 2px; }
   svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
   [hidden] { display: none !important; }
 
   /* ---------- Barre latérale ---------- */
-  #lateral { width: 270px; flex: none; height: 100dvh; background: var(--panneau); border-right: 1px solid var(--trait);
+  #lateral { width: 270px; flex: none; height: 100%; background: var(--panneau); border-right: 1px solid var(--trait);
     display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
   #lateral.ferme { display: none; }
   #lateral h1 { font-size: 18px; margin: 0; padding: 18px 18px 10px; }
   #nouvelle { margin: 4px 12px 12px; padding: 10px 14px; border-radius: 12px; background: var(--rouge); color: #fff; font-weight: 600; }
-  #liste { flex: 1; overflow-y: auto; padding: 0 8px; }
+  #liste { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px; }
   .conv { display: flex; align-items: center; border-radius: 10px; color: var(--discret); }
   .conv.actif, .conv:hover { background: var(--panneau-2); color: var(--texte); }
   .conv .ouvrir { flex: 1; min-width: 0; text-align: left; padding: 10px 12px; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -34,15 +37,22 @@
   .conv .suppr:hover { color: var(--rouge); }
   .conv .suppr svg { width: 16px; height: 16px; display: block; }
   #lateral footer { padding: 12px 18px; font-size: 12px; color: var(--discret); border-top: 1px solid var(--trait); }
+  .lien { display: flex; align-items: center; gap: 10px; margin: 8px 12px 0; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--trait);
+    background: var(--panneau-2); color: var(--texte); text-decoration: none; font-size: 15px; font-weight: 600; }
   #voile { display: none; }
+  dialog { width: min(340px, calc(100vw - 40px)); padding: 22px; border: 1px solid var(--trait); border-radius: 20px; background: var(--panneau-2); color: var(--texte); }
+  dialog::backdrop { background: rgba(0,0,0,.65); }
+  dialog h2 { font-size: 18px; line-height: 1.35; margin: 0 0 6px; }
+  dialog p { margin: 0 0 18px; color: var(--discret); font-size: 14.5px; overflow-wrap: anywhere; }
+  dialog div { display: flex; justify-content: flex-end; gap: 8px; }
 
   /* ---------- Zone principale ---------- */
-  #zone { flex: 1; min-width: 0; height: 100dvh; display: flex; flex-direction: column; }
+  #zone { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; }
   #haut { display: flex; gap: 10px; padding: calc(10px + env(safe-area-inset-top)) 14px 10px; }
   .rond { width: 44px; height: 44px; border-radius: 50%; background: var(--panneau); border: 1px solid var(--trait); display: grid; place-items: center; flex: none; }
   #modele { flex: 1; max-width: 340px; min-width: 0; height: 44px; border-radius: 22px; padding: 0 16px; background: var(--panneau); color: var(--texte);
-    border: 1px solid var(--trait); font: 600 14px/1 inherit; font-family: inherit; text-overflow: ellipsis; }
-  #journal { flex: 1; overflow-y: auto; padding: 8px 0 20px; }
+    border: 1px solid var(--trait); font-family: inherit; font-size: 16px; font-weight: 600; text-overflow: ellipsis; }
+  #journal { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 0 20px; }
   .ligne { max-width: 800px; margin: 0 auto; padding: 10px 18px; }
   #accueil { text-align: center; padding-top: 20vh; color: var(--discret); }
   #accueil h2 { color: var(--texte); font-size: 26px; margin: 0 0 6px; }
@@ -126,7 +136,7 @@
   @keyframes pulse { 50% { opacity: .55; } }
   #envoyer { background: var(--rouge); color: #fff; }
   #envoyer:disabled { background: var(--panneau-2); color: var(--discret); }
-  #texte { flex: 1; min-width: 0; background: none; border: 0; outline: 0; resize: none; color: var(--texte); font: 16px/1.5 inherit; font-family: inherit; padding: 9px 4px; max-height: 170px; }
+  #texte { flex: 1; min-width: 0; background: none; border: 0; outline: 0; resize: none; color: var(--texte); font-family: inherit; font-size: 17px; line-height: 1.45; padding: 9px 4px; max-height: 170px; }
   #texte::placeholder { color: #75757d; }
   #avis { max-width: 800px; margin: 0 auto 6px; padding: 10px 14px; border-radius: 12px; background: var(--panneau-2); border: 1px solid var(--trait); font-size: 14px; }
 
@@ -139,19 +149,21 @@
 <body>
 
 <nav id="lateral" class="ferme" aria-label="Conversations">
-  <h1>ActGPT</h1>
+  <h1>Dark b2k</h1>
   <button id="nouvelle">Nouvelle conversation</button>
   <div id="liste"></div>
-  <footer>Historique gardé dans ce navigateur</footer>
+  <a class="lien" id="support" href="https://wa.me/50943528461" target="_blank" rel="noopener noreferrer"><span>Contacter l'administrateur</span></a>
+  <footer style="margin-top: 12px">Historique gardé dans ce navigateur</footer>
 </nav>
 <div id="voile"></div>
 
 <main id="zone">
   <div id="haut">
     <button class="rond" id="menu" aria-label="Ouvrir le menu"></button>
-    <select id="modele" aria-label="Modèle d'IA">
-      <option value="primary">Modèle principal</option>
-      <option value="fallback">Modèle de secours</option>
+    <select id="modele" aria-label="Mode de réponse">
+      <option value="auto">Dark b2k · Auto</option>
+      <option value="rapide">Rapide · discussion</option>
+      <option value="code">Expert · code</option>
     </select>
   </div>
   <div id="journal"></div>
@@ -167,6 +179,12 @@
     </div>
   </div>
 </main>
+
+<dialog id="confirmer" aria-labelledby="question">
+  <h2 id="question">Voulez-vous vraiment supprimer la conversation ?</h2>
+  <p></p>
+  <div><button class="bouton" id="non">Annuler</button><button class="bouton plein" id="oui">Supprimer</button></div>
+</dialog>
 
 <script>
 (() => {
@@ -184,6 +202,7 @@
     telecharger: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>', ok: '<path d="M5 13l4 4L19 7"/>',
     son: '<path d="M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
     reessayer: '<path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v5h5"/>', modifier: '<path d="M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4"/>',
+    bulle: '<path d="M4 20l1.4-4A8 8 0 1 1 8.500 19z"/>',
     poubelle: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', fleche: '<path d="M9 6l6 6-6 6"/>',
     recherche: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>', page: '<path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/>',
     commande: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10l3 2.5L7 15M13 15h4"/>',
@@ -191,6 +210,7 @@
   };
   const icone = (n) => `<svg viewBox="0 0 24 24" aria-hidden="true">${TRACES[n] || TRACES.commande}</svg>`;
   $("menu").innerHTML = icone("menu"); $("plus").innerHTML = icone("plus"); micro.innerHTML = icone("micro");
+  $("support").insertAdjacentHTML("afterbegin", icone("bulle"));
 
   function creer(balise, classe, texte) {
     const el = document.createElement(balise);
@@ -238,6 +258,14 @@
     if (!vide) conversations[courante] = { title: "Nouvelle conversation", messages: [] };
     enregistrer(); afficherListe(); afficherJournal();
   }
+  function confirmer(nom) {
+    const d = $("confirmer");
+    d.querySelector("p").textContent = "« " + nom + " » sera effacée pour toujours.";
+    d.returnValue = ""; d.showModal();
+    return new Promise((fini) => d.addEventListener("close", () => fini(d.returnValue === "oui"), { once: true }));
+  }
+  $("non").addEventListener("click", () => $("confirmer").close(""));
+  $("oui").addEventListener("click", () => $("confirmer").close("oui"));
   const petitEcran = () => innerWidth <= 760;
   function afficherListe() {
     const liste = $("liste"); liste.textContent = "";
@@ -248,7 +276,8 @@
         courante = id; if (petitEcran()) lateral.classList.add("ferme");
         taire(); afficherListe(); afficherJournal();
       });
-      const suppr = boutonIcone("poubelle", "Supprimer la conversation", () => {
+      const suppr = boutonIcone("poubelle", "Supprimer la conversation", async () => {
+        if (!(await confirmer(conversations[id].title))) return;
         if (direct && direct.conv === conversations[id]) { direct.abandon = true; direct.ctrl.abort(); }
         delete conversations[id];
         if (id === courante) {
@@ -703,9 +732,22 @@
   addEventListener("pagehide", taire);
   if ("speechSynthesis" in window) speechSynthesis.getVoices(); // précharge la liste des voix
   if (!petitEcran()) lateral.classList.remove("ferme");
-  fetch("/api/config").then((r) => r.json()).then((c) => {
-    $("modele").options[0].textContent = c.primary; $("modele").options[1].textContent = c.fallback;
-  }).catch(() => {});
+  // Le mode choisi est retenu d'une visite à l'autre
+  try { $("modele").value = localStorage.getItem("mode") || "auto"; } catch (e) { /* stockage bloqué */ }
+  $("modele").addEventListener("change", () => { try { localStorage.setItem("mode", $("modele").value); } catch (e) { /* rien */ } });
+  // Quand le clavier s'ouvre, la page se réduit au lieu de glisser
+  const vue = window.visualViewport;
+  if (vue) {
+    const caler = () => {
+      if (vue.scale > 1.01) return;
+      const coller = presDuBas();
+      document.documentElement.style.setProperty("--haut", vue.height + "px");
+      scrollTo(0, 0);
+      if (coller) enBas();
+    };
+    vue.addEventListener("resize", caler); vue.addEventListener("scroll", () => { if (vue.scale <= 1.01) scrollTo(0, 0); });
+    caler();
+  }
   charger();
   courante = Object.keys(conversations).sort().pop();
   if (courante) { afficherListe(); afficherJournal(); } else nouvelleConversation();
