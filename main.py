@@ -7,8 +7,7 @@ Variables d'environnement :
   OPENROUTER_API_KEY        (obligatoire)
   GROQ_API_KEY              (facultatif, recommandé : réponses beaucoup plus rapides)
   TELEGRAM_BOT_TOKEN        (obligatoire pour la partie Telegram)
-  APP_URL                   (URL publique du service ; configure le webhook Telegram au démarrage)
-  TELEGRAM_WEBHOOK_SECRET   (facultatif, recommandé : refuse les faux messages Telegram)
+  APP_URL                   (inutile sur Render, qui donne déjà l'adresse du service)
   MODEL_RAPIDE, MODEL_PRIMARY, MODEL_FALLBACK   (facultatifs : discussion, code, secours)
 """
 
@@ -17,6 +16,7 @@ import re
 import sys
 import json
 import time
+import hashlib
 import shutil
 import socket
 import asyncio
@@ -52,8 +52,9 @@ log = logging.getLogger("bot")
 # ==================== CONFIGURATION ====================
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
-TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(" \n\t\"'")
+# Mot de passe entre Telegram et ce serveur, calculé tout seul : aucune variable à régler
+SECRET_WEBHOOK = hashlib.sha256(f"webhook:{TELEGRAM_BOT_TOKEN}".encode()).hexdigest()
 MODEL_RAPIDE = os.environ.get("MODEL_RAPIDE", "nvidia/nemotron-3.5-super-vl:free").strip()
 MODEL_PRIMARY = os.environ.get("MODEL_PRIMARY", "particle-ai/particle-1:free").strip()
 MODEL_FALLBACK = os.environ.get("MODEL_FALLBACK", "z-ai/glm-5.3:free").strip()
@@ -66,7 +67,7 @@ GROQ_TOKENS_MINUTE = 7600    # la limite gratuite est de 8000 tokens par minute,
 # Modèles gratuits d'OpenRouter capables de lire une photo
 MODELES_PHOTO = ("nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-26b-a4b-it:free",
                  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
-APP_URL = (os.environ.get("APP_URL") or os.environ.get("RENDER_EXTERNAL_URL", "")).strip().rstrip("/")
+APP_URL = (os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("APP_URL", "")).strip().rstrip("/")
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -88,6 +89,7 @@ MAX_HISTORY_MESSAGES = 200
 MAX_TRACKED_CHATS = 200
 telegram_histories: "OrderedDict[int, list]" = OrderedDict()
 telegram_verrous: dict[int, asyncio.Lock] = {}
+messages_recus = 0  # depuis le démarrage, pour le diagnostic
 en_panne: dict[str, float] = {}  # modèle -> heure jusqu'à laquelle on l'évite
 _client: httpx.AsyncClient | None = None
 
@@ -532,7 +534,7 @@ def garder_photos_recentes(messages: list[dict]) -> list[dict]:
     return [m if i in questions else {**m, "content": texte_seul(m.get("content"))} for i, m in enumerate(messages)]
 
 
-async def run_agent(messages: list[dict], choix: str = "auto"):
+async def run_agent(messages: list[dict], choix: str = "auto", groq_seul: bool = False):
     """Générateur d'événements SSE :
     etape (début/fin d'une action réelle), reflexion, texte, effacer, compressed, final, error."""
     debut = time.monotonic()
@@ -563,6 +565,11 @@ async def run_agent(messages: list[dict], choix: str = "auto"):
     mode = "expert" if choix == "code" else "code" if choix != "rapide" and parle_de_code(messages) else "rapide"
     code = mode != "rapide" and not photos
     modeles = ordre_modeles(mode, photos)
+    if groq_seul:
+        modeles = [m for m in modeles if m.startswith("groq:")] + ([GROQ_PHOTO] if GROQ_API_KEY else [])
+        if not modeles:
+            yield sse("error", {"text": "GROQ_API_KEY manque dans Render > Environment."})
+            return
     attente = ATTENTE_PHOTO if photos else ATTENTE_CODE if code else ATTENTE_RAPIDE
     echecs: list[tuple[str, int, str]] = []
     tokens = 0
@@ -800,7 +807,15 @@ async def send_telegram_reply(chat_id: int, text: str) -> None:
 
 
 # ==================== CYCLE DE VIE ====================
-async def reparer_webhook() -> dict:
+async def verifier_groq() -> str:
+    if not GROQ_API_KEY:
+        return "GROQ_API_KEY manque dans Render > Environment."
+    res = await client_ia().get(GROQ_URL.replace("/chat/completions", "/models"),
+                                headers={"Authorization": f"Bearer {GROQ_API_KEY}"}, timeout=10)
+    return {200: "ok", 401: "Groq refuse la clé : crée-en une nouvelle."}.get(res.status_code, f"erreur {res.status_code}")
+
+
+async def reparer_webhook(forcer: bool = False) -> dict:
     """Vérifie que Telegram envoie bien les messages ici, et corrige sinon."""
     if not TELEGRAM_API:
         return {"ok": False, "probleme": "TELEGRAM_BOT_TOKEN manque dans Render > Environment."}
@@ -811,30 +826,31 @@ async def reparer_webhook() -> dict:
         return {"ok": False, "probleme": "Telegram refuse le token : recopie celui de @BotFather dans TELEGRAM_BOT_TOKEN."}
     adresse = f"{APP_URL}/telegram/webhook"
     infos = (await tg_api("getWebhookInfo")).get("result", {})
-    etat = {"ok": True, "bot": "@" + moi["result"].get("username", ""), "messages_en_attente": infos.get("pending_update_count", 0)}
-    # On renvoie aussi le réglage après une erreur 401 : le mot de passe secret a pu changer
-    if infos.get("url") != adresse or "401" in infos.get("last_error_message", ""):
-        if infos.get("url") == "":
-            log.warning("Webhook absent. S'il disparaît souvent, un autre programme utilise le même token.")
-        res = await tg_api("setWebhook", url=adresse, secret_token=TELEGRAM_WEBHOOK_SECRET or None,
-                           allowed_updates=["message", "edited_message"])
+    etat = {"ok": True, "bot": "@" + moi["result"].get("username", ""), "adresse": APP_URL,
+            "messages_recus": messages_recus, "messages_en_attente": infos.get("pending_update_count", 0)}
+    if infos.get("last_error_message"):
+        etat["derniere_erreur"] = infos["last_error_message"]
+    if infos.get("url") and infos["url"] != adresse:
+        etat["attention"] = "Un autre service utilisait ce token : " + urlparse(infos["url"]).netloc
+    if forcer or infos.get("url") != adresse:
+        res = await tg_api("setWebhook", url=adresse, secret_token=SECRET_WEBHOOK, allowed_updates=["message", "edited_message"])
         if not res.get("ok"):
             return {**etat, "ok": False, "probleme": f"Telegram a refusé l'adresse : {res.get('description')}"}
         etat["repare"] = True
-    elif infos.get("last_error_message"):
-        etat["derniere_erreur"] = infos["last_error_message"]
     return etat
 
 
 async def surveiller_telegram():
     """Au démarrage puis toutes les 10 minutes, pour que le bot tienne dans la durée."""
+    forcer = True
     while True:
         try:
-            etat = await reparer_webhook()
+            etat = await reparer_webhook(forcer)
+            forcer = not etat["ok"]
             log.info("Telegram : %s", etat)
         except Exception as e:
             log.warning("Vérification de Telegram impossible : %s", type(e).__name__)
-        await asyncio.sleep(600)
+        await asyncio.sleep(60 if forcer else 600)
 
 
 @asynccontextmanager
@@ -874,10 +890,13 @@ async def chat_stream(req: ChatRequest):
 
 @app.post("/telegram/webhook")
 async def telegram_webhook(request: Request, taches: BackgroundTasks, x_telegram_bot_api_secret_token: str | None = Header(default=None)):
-    if TELEGRAM_WEBHOOK_SECRET and x_telegram_bot_api_secret_token != TELEGRAM_WEBHOOK_SECRET:
+    global messages_recus
+    if x_telegram_bot_api_secret_token != SECRET_WEBHOOK:
+        log.warning("Message Telegram refusé : mauvais mot de passe")
         raise HTTPException(status_code=401, detail="Jeton secret invalide.")
 
     update = await request.json()
+    messages_recus += 1
     message = update.get("message") or update.get("edited_message")
     if not message:
         return {"ok": True}
@@ -905,6 +924,21 @@ async def telegram_webhook(request: Request, taches: BackgroundTasks, x_telegram
     taches.add_task(repondre_telegram, chat_id, text)
     return {"ok": True}
 
+
+def historique_court(historique: list[dict], maximum: int = 8000) -> list[dict]:
+    """Groq limite la taille des demandes : on envoie les derniers messages, les plus anciens sont raccourcis."""
+    garde = []
+    for m in reversed(historique):
+        texte = m["content"]
+        if garde and len(texte) > maximum:
+            if maximum > 500:
+                garde.append({**m, "content": texte[:maximum] + "\n[… coupé]"})
+            break
+        garde.append(m)
+        maximum -= len(texte)
+    return garde[::-1]
+
+
 async def repondre_telegram(chat_id: int, text: str) -> None:
     # Un seul message traité à la fois par discussion, dans l'ordre
     async with telegram_verrous.setdefault(chat_id, asyncio.Lock()):
@@ -916,7 +950,7 @@ async def repondre_telegram(chat_id: int, text: str) -> None:
         affiche, derniere_maj, redige = "", 0.0, False
         final_text, reussi = "Une erreur est survenue. Réessaie.", False
 
-        async for event_str in avec_battements(run_agent(list(historique)), 4):
+        async for event_str in avec_battements(run_agent(historique_court(historique), groq_seul=True), 4):
             if event_str.startswith(":"):
                 await tg_api("sendChatAction", chat_id=chat_id, action="typing")
                 continue
@@ -949,10 +983,13 @@ async def repondre_telegram(chat_id: int, text: str) -> None:
             await send_telegram_reply(chat_id, final_text)
         else:
             historique.pop()  # la question n'a pas eu de réponse : on ne la garde pas en mémoire
-            await tg_api("sendMessage", chat_id=chat_id, text=f"❌ {final_text}\n\nRenvoie ton message pour réessayer.")
+            await tg_api("sendMessage", chat_id=chat_id, text=f"❌ {final_text}\n\nAttends une minute, puis renvoie ton message.")
 
 
 @app.get("/telegram/set_webhook")
 async def telegram_set_webhook():
     """À ouvrir dans le navigateur : répare le bot Telegram et dit ce qui ne va pas."""
-    return await reparer_webhook()
+    try:
+        return {**await reparer_webhook(True), "groq": await verifier_groq()}
+    except httpx.HTTPError as e:
+        return {"ok": False, "probleme": f"Connexion impossible ({type(e).__name__}). Réessaie dans une minute."}
