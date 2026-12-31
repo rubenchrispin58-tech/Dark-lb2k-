@@ -1,684 +1,456 @@
-<!doctype html>
-<html lang="fr">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ActGPT</title>
-<style>
-  :root {
-    --red: #ff2a2a;
-    --red-dim: #8a1414;
-    --bg: #0a0a0a;
-    --panel: #121212;
-    --panel-2: #181818;
-    --line: #262626;
-    --muted: #9a9a9a;
-    --text: #ececec;
-  }
-  * { box-sizing: border-box; }
-  html, body {
-    height: 100%; margin: 0; padding: 0;
-    background: var(--bg); color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  }
-  body { display: flex; }
+"""
+Service unique : interface web de chat (avec outils réels : recherche web,
+lecture de page, compression de conversation) + bot Telegram (webhook),
+tous deux branchés sur le même agent via OpenRouter.
 
-  /* ---------- Barre latérale ---------- */
-  #sidebar {
-    width: 260px; min-width: 260px; height: 100vh; height: 100dvh;
-    background: var(--panel); border-right: 1px solid var(--line);
-    display: flex; flex-direction: column;
-    transition: margin-left .2s ease;
-  }
-  #sidebar.collapsed { margin-left: -260px; }
-  #sidebar-header {
-    display: flex; align-items: center; gap: 8px;
-    padding: 14px 12px; border-bottom: 1px solid var(--line);
-  }
-  #sidebar-header .crown { font-size: 18px; }
-  #sidebar-header h1 { font-size: 15px; margin: 0; font-weight: 700; letter-spacing: .5px; }
-  #new-chat-btn {
-    margin: 10px 12px; padding: 10px 12px;
-    background: linear-gradient(180deg, #2a0808, #1a0404);
-    border: 1px solid var(--red-dim); color: var(--text);
-    border-radius: 8px; cursor: pointer; font-size: 13px;
-    display: flex; align-items: center; gap: 8px; font-weight: 600;
-  }
-  #new-chat-btn:hover { border-color: var(--red); }
-  #conv-list { flex: 1; overflow-y: auto; padding: 4px 8px; }
-  .conv-item {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 9px 10px; border-radius: 7px; margin-bottom: 2px;
-    cursor: pointer; font-size: 13px; color: var(--muted);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .conv-item:hover { background: var(--panel-2); color: var(--text); }
-  .conv-item.active { background: var(--panel-2); color: var(--text); border-left: 2px solid var(--red); }
-  .conv-item .del {
-    opacity: 0; font-size: 12px; color: var(--muted); padding: 2px 6px;
-  }
-  .conv-item:hover .del { opacity: 1; }
-  .conv-item .del:hover { color: var(--red); }
-  #sidebar-footer { padding: 10px 12px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+Variables d'environnement :
+  OPENROUTER_API_KEY        (obligatoire)
+  TELEGRAM_BOT_TOKEN        (obligatoire pour la partie Telegram)
+  TELEGRAM_WEBHOOK_SECRET   (recommandé : vérifie que les requêtes viennent bien de Telegram)
+  MODEL_PRIMARY             (défaut : particle-ai/particle-1:free)
+  MODEL_FALLBACK            (défaut : deepseek/deepseek-chat-v3-0324:free)
+  APP_URL                   (URL publique du service, ex. https://mon-service.onrender.com ;
+                             sert à configurer automatiquement le webhook Telegram au démarrage)
+"""
 
-  /* ---------- Zone principale ---------- */
-  #main { flex: 1; display: flex; flex-direction: column; height: 100vh; height: 100dvh; min-width: 0; }
-  #topbar {
-    display: flex; align-items: center; gap: 10px;
-    padding: 10px 16px; border-bottom: 1px solid var(--line);
-    background: var(--panel);
-  }
-  #menu-toggle {
-    background: none; border: none; color: var(--text); font-size: 18px; cursor: pointer;
-    padding: 4px 8px; border-radius: 6px;
-  }
-  #menu-toggle:hover { background: var(--panel-2); }
-  #model-select {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
-    border-radius: 18px; padding: 8px 12px; font-size: 13px; cursor: pointer;
-    min-width: 0; max-width: 75%; text-overflow: ellipsis;
-  }
+import os
+import json
+import time
+import socket
+import asyncio
+import ipaddress
+import logging
+from collections import OrderedDict
+from contextlib import asynccontextmanager
+from typing import Any
 
-  #log { flex: 1; overflow-y: auto; padding: 18px 0 8px; }
-  .msg-row { max-width: 820px; margin: 0 auto; padding: 10px 20px; display: flex; gap: 12px; }
-  .msg-row.user { flex-direction: row-reverse; }
-  .bubble { max-width: 78%; padding: 12px 14px; border-radius: 12px; font-size: 14.5px; line-height: 1.55; }
-  .msg-row.user .bubble { background: var(--red-dim); color: #fff; border-bottom-right-radius: 3px; }
-  .msg-row.assistant .bubble { background: var(--panel-2); border: 1px solid var(--line); border-bottom-left-radius: 3px; }
-  .bubble img.att { max-width: 160px; max-height: 160px; border-radius: 8px; display: block; margin-bottom: 6px; }
-  .bubble p { margin: 0 0 8px; }
-  .bubble p:last-child { margin-bottom: 0; }
+import httpx
+from bs4 import BeautifulSoup
+from fastapi import FastAPI, Request, HTTPException, Header, BackgroundTasks
+from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
 
-  .code-block { position: relative; background: #060606; border: 1px solid var(--line); border-radius: 8px; margin: 8px 0; overflow: hidden; }
-  .code-block .code-head {
-    display: flex; justify-content: space-between; align-items: center;
-    padding: 6px 10px; background: #0e0e0e; border-bottom: 1px solid var(--line);
-    font-size: 11px; color: var(--muted); font-family: monospace;
-  }
-  .code-block .code-actions button {
-    background: none; border: 1px solid var(--line); color: var(--muted);
-    border-radius: 5px; padding: 3px 8px; font-size: 11px; cursor: pointer; margin-left: 6px;
-  }
-  .code-block .code-actions button:hover { color: var(--text); border-color: var(--red); }
-  .code-block pre { margin: 0; padding: 12px; overflow-x: auto; font-size: 12.5px; }
-  .code-block code { font-family: "SF Mono", Consolas, monospace; color: #e8e8e8; }
+from prompts import (
+    SYSTEM_PROMPT,
+    TELEGRAM_WELCOME,
+    TELEGRAM_RESET_REPLY,
+    STATUS_SEARCHING,
+    STATUS_READING,
+    STATUS_COMPRESSING,
+)
 
-  .speak-btn {
-    background: none; border: none; color: var(--muted); cursor: pointer;
-    font-size: 13px; margin-top: 6px; padding: 2px 0;
-  }
-  .meta { color: var(--muted); font-size: 11.5px; margin-left: 10px; }
-  .bubble { overflow-wrap: anywhere; min-width: 0; }
-  .bubble p code { background: #060606; border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; color: #ff7a4d; font-size: 13px; }
-  .speak-btn:hover { color: var(--red); }
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("bot")
 
-  .status-line {
-    max-width: 820px; margin: 0 auto; padding: 4px 20px 4px 20px;
-    font-size: 12.5px; color: var(--muted); font-style: italic;
-    display: flex; align-items: center; gap: 8px;
-  }
-  .status-line .dot-anim { display: inline-flex; gap: 3px; }
-  .status-line .dot-anim span {
-    width: 4px; height: 4px; border-radius: 50%; background: var(--red);
-    animation: blink 1.2s infinite ease-in-out;
-  }
-  .status-line .dot-anim span:nth-child(2) { animation-delay: .2s; }
-  .status-line .dot-anim span:nth-child(3) { animation-delay: .4s; }
-  @keyframes blink { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
+# ==================== CONFIGURATION ====================
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
+MODEL_PRIMARY = os.environ.get("MODEL_PRIMARY", "particle-ai/particle-1:free")
+MODEL_FALLBACK = os.environ.get("MODEL_FALLBACK", "deepseek/deepseek-chat-v3-0324:free")
+APP_URL = os.environ.get("APP_URL") or os.environ.get("WEBHOOK_URL", "")
 
-  #composer {
-    max-width: 820px; margin: 0 auto; width: 100%;
-    padding: 10px 20px 18px;
-  }
-  #img-preview { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
-  #img-preview .thumb { position: relative; width: 56px; height: 56px; }
-  #img-preview .thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
-  #img-preview .thumb .rm {
-    position: absolute; top: -6px; right: -6px; background: var(--red); color: #fff;
-    border-radius: 50%; width: 18px; height: 18px; font-size: 11px; line-height: 18px;
-    text-align: center; cursor: pointer; border: none;
-  }
-  #input-bar {
-    display: flex; align-items: flex-end; gap: 8px;
-    background: var(--panel-2); border: 1px solid var(--line); border-radius: 14px;
-    padding: 8px 10px;
-  }
-  #input-bar button.icon-btn {
-    background: none; border: none; color: var(--muted); font-size: 17px; cursor: pointer;
-    padding: 6px 8px; border-radius: 8px; flex-shrink: 0;
-  }
-  #input-bar button.icon-btn:hover { color: var(--text); background: var(--panel); }
-  #input-bar button.icon-btn.recording { color: var(--red); }
-  #textbox {
-    flex: 1; background: transparent; border: none; outline: none; resize: none;
-    color: var(--text); font-size: 16px; max-height: 160px; padding: 8px 4px; font-family: inherit;
-  }
-  #send-btn {
-    background: var(--red); border: none; color: #fff; width: 34px; height: 34px;
-    border-radius: 50%; cursor: pointer; font-size: 15px; flex-shrink: 0;
-  }
-  #send-btn:disabled { background: var(--red-dim); cursor: not-allowed; }
-  #hint { text-align: center; font-size: 11px; color: var(--muted); margin-top: 8px; }
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}" if TELEGRAM_BOT_TOKEN else None
 
-  ::-webkit-scrollbar { width: 8px; }
-  ::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+MAX_IMAGES_PER_MESSAGE = 5
+TOOL_MAX_ITER = 3
+COMPRESSION_TRIGGER = 20   # au-delà de ce nombre de messages, on compresse
+COMPRESSION_KEEP = 8       # nombre de messages récents gardés tels quels
 
-  @media (max-width: 720px) {
-    #sidebar { position: fixed; z-index: 20; }
-    #sidebar:not(.collapsed) { margin-left: 0; }
-    #sidebar.collapsed { margin-left: -260px; }
-    .bubble { max-width: 90%; }
-  }
-</style>
-</head>
-<body>
+# Mémoire bornée côté Telegram (pas de disque : tout en RAM)
+MAX_HISTORY_MESSAGES = 24
+MAX_TRACKED_CHATS = 300
+telegram_histories: "OrderedDict[int, list]" = OrderedDict()
 
-<div id="sidebar">
-  <div id="sidebar-header">
-    <span class="crown">👑</span>
-    <h1>ActGPT</h1>
-  </div>
-  <button id="new-chat-btn">+ Nouvelle conversation</button>
-  <div id="conv-list"></div>
-  <div id="sidebar-footer">Historique stocké dans ton navigateur</div>
-</div>
 
-<div id="main">
-  <div id="topbar">
-    <button id="menu-toggle">☰</button>
-    <select id="model-select">
-      <option value="primary">Modèle principal</option>
-      <option value="fallback">Modèle de secours</option>
-    </select>
-  </div>
+def _remember(chat_id: int, role: str, content: Any) -> None:
+    history = telegram_histories.setdefault(chat_id, [])
+    history.append({"role": role, "content": content})
+    if len(history) > MAX_HISTORY_MESSAGES:
+        del history[: len(history) - MAX_HISTORY_MESSAGES]
+    telegram_histories.move_to_end(chat_id)
+    while len(telegram_histories) > MAX_TRACKED_CHATS:
+        telegram_histories.popitem(last=False)
 
-  <div id="log"></div>
 
-  <div id="composer">
-    <div id="img-preview"></div>
-    <div id="input-bar">
-      <button type="button" class="icon-btn" id="attach-btn" title="Ajouter des photos (5 max)">＋</button>
-      <input type="file" id="file-input" accept="image/*" multiple hidden>
-      <textarea id="textbox" rows="1" placeholder="Écris ton message…"></textarea>
-      <button type="button" class="icon-btn" id="mic-btn" title="Dicter">🎙️</button>
-      <button type="button" id="send-btn" title="Envoyer">➤</button>
-    </div>
-    <div id="hint">Photos uniquement (5 max) · pas de vidéos</div>
-  </div>
-</div>
+# ==================== OUTILS RÉELS (le bot les exécute vraiment) ====================
+HTTP_UA = "Mozilla/5.0 (compatible; ChatBot/1.0)"
 
-<script>
-(function () {
-  "use strict";
+TOOLS_SCHEMA = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_search",
+            "description": "Cherche sur le web et renvoie les meilleurs résultats (titre, extrait, lien).",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "description": "La requête de recherche"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_url",
+            "description": "Récupère et lit le contenu texte d'une page web précise.",
+            "parameters": {
+                "type": "object",
+                "properties": {"url": {"type": "string", "description": "L'URL complète à lire"}},
+                "required": ["url"],
+            },
+        },
+    },
+]
 
-  const MAX_IMAGES = 5;
-  const STORE_KEY = "actgpt_conversations_v1";
 
-  const sidebar = document.getElementById("sidebar");
-  const menuToggle = document.getElementById("menu-toggle");
-  const newChatBtn = document.getElementById("new-chat-btn");
-  const convList = document.getElementById("conv-list");
-  const log = document.getElementById("log");
-  const textbox = document.getElementById("textbox");
-  const sendBtn = document.getElementById("send-btn");
-  const attachBtn = document.getElementById("attach-btn");
-  const fileInput = document.getElementById("file-input");
-  const imgPreview = document.getElementById("img-preview");
-  const micBtn = document.getElementById("mic-btn");
-  const modelSelect = document.getElementById("model-select");
+async def tool_web_search(query: str) -> str:
+    async with httpx.AsyncClient(timeout=15, headers={"User-Agent": HTTP_UA}) as client:
+        res = await client.get("https://html.duckduckgo.com/html/", params={"q": query})
+    soup = BeautifulSoup(res.text, "html.parser")
+    results = []
+    for r in soup.select(".result")[:5]:
+        title_el = r.select_one(".result__title")
+        snippet_el = r.select_one(".result__snippet")
+        link_el = r.select_one(".result__url")
+        if not title_el:
+            continue
+        results.append(
+            f"- {title_el.get_text(strip=True)} ({link_el.get_text(strip=True) if link_el else ''})\n"
+            f"  {snippet_el.get_text(strip=True) if snippet_el else ''}"
+        )
+    return "\n".join(results) if results else "Aucun résultat trouvé."
 
-  let pendingImages = []; // photos en attente d'envoi (data URL)
-  let conversations = {};
-  let currentId = null;
-  let sending = false;
 
-  // ---------- stockage local ----------
-  function loadStore() {
-    try {
-      const raw = localStorage.getItem(STORE_KEY);
-      conversations = raw ? JSON.parse(raw) : {};
-    } catch (e) { conversations = {}; }
-  }
-  function saveStore() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(conversations)); }
-    catch (e) {
-      // Stockage du navigateur plein : on garde les textes, sans les photos
-      const sansPhotos = JSON.stringify(conversations, (cle, v) =>
-        v && v.type === "image_url" ? { type: "text", text: "[photo]" } : v);
-      try { localStorage.setItem(STORE_KEY, sansPhotos); } catch (e2) {}
-    }
-  }
-  function newConversation() {
-    const id = "c" + Date.now();
-    conversations[id] = { title: "Nouvelle conversation", messages: [] };
-    currentId = id;
-    saveStore();
-    renderSidebar();
-    renderLog();
-  }
-  function deriveTitle(text) {
-    const t = (text || "").trim().replace(/\s+/g, " ");
-    return t.length > 0 ? (t.length > 36 ? t.slice(0, 36) + "…" : t) : "Nouvelle conversation";
-  }
+async def verifier_adresse_publique(requete: httpx.Request) -> None:
+    """Refuse les adresses internes (localhost, réseau privé), y compris après une redirection."""
+    infos = await asyncio.to_thread(socket.getaddrinfo, requete.url.host, None)
+    for info in infos:
+        if not ipaddress.ip_address(info[4][0]).is_global:
+            raise ValueError("adresse interne non autorisée")
 
-  function renderSidebar() {
-    convList.innerHTML = "";
-    const ids = Object.keys(conversations).sort((a, b) => b.localeCompare(a));
-    for (const id of ids) {
-      const conv = conversations[id];
-      const item = document.createElement("div");
-      item.className = "conv-item" + (id === currentId ? " active" : "");
-      const label = document.createElement("span");
-      label.textContent = conv.title || "Nouvelle conversation";
-      label.style.overflow = "hidden";
-      label.style.textOverflow = "ellipsis";
-      const del = document.createElement("span");
-      del.className = "del";
-      del.textContent = "✕";
-      del.title = "Supprimer";
-      del.addEventListener("click", (e) => {
-        e.stopPropagation();
-        delete conversations[id];
-        saveStore();
-        if (currentId === id) {
-          const remaining = Object.keys(conversations);
-          if (remaining.length) { currentId = remaining[0]; }
-          else { newConversation(); return; }
-        }
-        renderSidebar();
-        renderLog();
-      });
-      item.appendChild(label);
-      item.appendChild(del);
-      item.addEventListener("click", () => {
-        currentId = id;
-        if (innerWidth <= 720) sidebar.classList.add("collapsed");
-        renderSidebar();
-        renderLog();
-      });
-      convList.appendChild(item);
-    }
-  }
+async def tool_fetch_url(url: str) -> str:
+    async with httpx.AsyncClient(
+        timeout=15,
+        headers={"User-Agent": HTTP_UA},
+        follow_redirects=True,
+        event_hooks={"request": [verifier_adresse_publique]},
+    ) as client:
+        res = await client.get(url)
+    res.raise_for_status()
+    soup = BeautifulSoup(res.text, "html.parser")
+    for tag in soup(["script", "style", "nav", "footer"]):
+        tag.decompose()
+    text = " ".join(soup.get_text(separator=" ").split())
+    return text[:4000]
 
-  // ---------- affichage des messages ----------
-  function escapeHtml(s) {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  }
 
-  function renderMarkdownish(text) {
-    // Sépare le texte et les blocs de code délimités par ```.
-    const frag = document.createDocumentFragment();
-    const lines = text.split("\n");
-    let inCode = false, lang = "", buf = [], textBuf = [];
+async def run_tool(name: str, args: dict) -> str:
+    try:
+        if name == "web_search":
+            return await tool_web_search(args.get("query", ""))
+        if name == "fetch_url":
+            return await tool_fetch_url(args.get("url", ""))
+        return f"Outil inconnu : {name}"
+    except Exception as e:
+        return f"Erreur de l'outil {name} : {e}"
 
-    function flushText() {
-      const t = textBuf.join("\n").trim();
-      if (t) {
-        const p = document.createElement("p");
-        p.innerHTML = escapeHtml(t)
-          .replace(/`([^`\n]+)`/g, "<code>$1</code>")
-          .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-          .replace(/\n/g, "<br>");
-        frag.appendChild(p);
-      }
-      textBuf = [];
-    }
-    function flushCode() {
-      const code = buf.join("\n");
-      const block = document.createElement("div");
-      block.className = "code-block";
-      const head = document.createElement("div");
-      head.className = "code-head";
-      const langLabel = document.createElement("span");
-      langLabel.textContent = lang || "code";
-      const actions = document.createElement("span");
-      actions.className = "code-actions";
-      const copyBtn = document.createElement("button");
-      copyBtn.textContent = "Copier";
-      copyBtn.addEventListener("click", () => {
-        navigator.clipboard?.writeText(code).catch(() => {});
-        copyBtn.textContent = "Copié !";
-        setTimeout(() => (copyBtn.textContent = "Copier"), 1500);
-      });
-      const dlBtn = document.createElement("button");
-      dlBtn.textContent = "Télécharger";
-      dlBtn.addEventListener("click", () => {
-        const blob = new Blob([code], { type: "text/plain" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "code." + (lang || "txt");
-        a.click();
-        URL.revokeObjectURL(url);
-      });
-      actions.appendChild(copyBtn);
-      actions.appendChild(dlBtn);
-      head.appendChild(langLabel);
-      head.appendChild(actions);
-      const pre = document.createElement("pre");
-      const codeEl = document.createElement("code");
-      codeEl.textContent = code;
-      pre.appendChild(codeEl);
-      block.appendChild(head);
-      block.appendChild(pre);
-      frag.appendChild(block);
-      buf = [];
-    }
 
-    for (const line of lines) {
-      const fence = line.match(/^```(.*)$/);
-      if (fence) {
-        if (!inCode) { flushText(); inCode = true; lang = fence[1].trim(); }
-        else { flushCode(); inCode = false; lang = ""; }
-        continue;
-      }
-      if (inCode) buf.push(line);
-      else textBuf.push(line);
-    }
-    if (inCode) flushCode();
-    flushText();
-    return frag;
-  }
+# ==================== VALIDATION DES MESSAGES (images oui, vidéos non) ====================
+def validate_messages(messages: list[dict]) -> None:
+    for m in messages:
+        content = m.get("content")
+        if not isinstance(content, list):
+            continue
+        image_count = 0
+        for part in content:
+            ptype = part.get("type")
+            if ptype not in ("text", "image_url"):
+                raise HTTPException(status_code=400, detail=f"Type de contenu non autorisé : {ptype}")
+            if ptype == "image_url":
+                image_count += 1
+        if image_count > MAX_IMAGES_PER_MESSAGE:
+            raise HTTPException(status_code=400, detail=f"Maximum {MAX_IMAGES_PER_MESSAGE} images par message.")
 
-  function addMessageEl(role, text, images, meta) {
-    const row = document.createElement("div");
-    row.className = "msg-row " + role;
-    const bubble = document.createElement("div");
-    bubble.className = "bubble";
-    if (images && images.length) {
-      for (const src of images) {
-        const img = document.createElement("img");
-        img.className = "att";
-        img.src = src;
-        bubble.appendChild(img);
-      }
-    }
-    bubble.appendChild(renderMarkdownish(text || ""));
-    row.appendChild(bubble);
-    log.appendChild(row);
 
-    if (role === "assistant" && text) {
-      const speakBtn = document.createElement("button");
-      speakBtn.className = "speak-btn";
-      speakBtn.textContent = "🔊 Écouter";
-      speakBtn.addEventListener("click", () => {
-        try {
-          const u = new SpeechSynthesisUtterance(text.replace(/```[\s\S]*?```/g, " code "));
-          u.lang = "fr-FR";
-          speechSynthesis.cancel();
-          speechSynthesis.speak(u);
-        } catch (e) {}
-      });
-      const wrap = document.createElement("div");
-      wrap.style.maxWidth = "820px";
-      wrap.style.margin = "-4px auto 0";
-      wrap.style.padding = "0 20px 0 20px";
-      wrap.appendChild(speakBtn);
-      if (meta && meta.model) {
-        const info = document.createElement("span");
-        info.className = "meta";
-        info.textContent = [meta.model, meta.tokens && meta.tokens + " tokens", meta.seconds + " s"].filter(Boolean).join(" · ");
-        wrap.appendChild(info);
-      }
-      log.appendChild(wrap);
-    }
+# ==================== APPEL OPENROUTER ====================
+async def call_openrouter(messages: list[dict], model: str, use_tools: bool) -> dict:
+    if not OPENROUTER_API_KEY:
+        raise HTTPException(status_code=500, detail="OPENROUTER_API_KEY manquant côté serveur.")
+    headers = {"Authorization": f"Bearer {OPENROUTER_API_KEY}", "Content-Type": "application/json"}
+    payload = {"model": model, "messages": messages}
+    if use_tools:
+        payload["tools"] = TOOLS_SCHEMA
+        payload["tool_choice"] = "auto"
+    async with httpx.AsyncClient(timeout=60) as client:
+        res = await client.post(OPENROUTER_URL, headers=headers, json=payload)
+        res.raise_for_status()
+        return res.json()
 
-    log.scrollTop = log.scrollHeight;
-    return row;
-  }
 
-  function renderLog() {
-    log.innerHTML = "";
-    const conv = conversations[currentId];
-    if (!conv) return;
-    for (const m of conv.messages) {
-      const role = m.role === "user" ? "user" : "assistant";
-      let text = "", images = [];
-      if (Array.isArray(m.content)) {
-        for (const part of m.content) {
-          if (part.type === "text") text += part.text;
-          else if (part.type === "image_url") images.push(part.image_url.url);
-        }
-      } else {
-        text = m.content || "";
-      }
-      addMessageEl(role, text, images, m.meta);
-    }
-  }
+def sans_images(messages: list[dict]) -> list[dict]:
+    """Remplace les images par « [image] » : leur contenu brut noierait le résumé."""
+    propres = []
+    for m in messages:
+        contenu = m.get("content")
+        if isinstance(contenu, list):
+            contenu = " ".join(x.get("text", "") if x.get("type") == "text" else "[image]" for x in contenu)
+        propres.append({"role": m.get("role"), "content": contenu})
+    return propres
 
-  let statusEl = null;
-  function showStatus(text) {
-    clearStatus();
-    statusEl = document.createElement("div");
-    statusEl.className = "status-line";
-    const span = document.createElement("span");
-    span.textContent = text;
-    const dots = document.createElement("span");
-    dots.className = "dot-anim";
-    dots.innerHTML = "<span></span><span></span><span></span>";
-    statusEl.appendChild(span);
-    statusEl.appendChild(dots);
-    log.appendChild(statusEl);
-    log.scrollTop = log.scrollHeight;
-  }
-  function clearStatus() {
-    if (statusEl) { statusEl.remove(); statusEl = null; }
-  }
+async def summarize(messages_to_compress: list[dict]) -> str:
+    """Compresse une tranche d'historique en un court résumé, via le modèle lui-même."""
+    prompt = [
+        {"role": "system", "content": "Résume cette conversation en quelques phrases denses, en gardant les faits et décisions importantes, pas le style."},
+        {"role": "user", "content": json.dumps(sans_images(messages_to_compress), ensure_ascii=False)[:40000]},
+    ]
+    data = await call_openrouter(prompt, MODEL_FALLBACK, use_tools=False)
+    return data["choices"][0]["message"]["content"]
 
-  // ---------- images ----------
-  function renderImgPreview() {
-    imgPreview.innerHTML = "";
-    pendingImages.forEach((dataUrl, i) => {
-      const thumb = document.createElement("div");
-      thumb.className = "thumb";
-      const img = document.createElement("img");
-      img.src = dataUrl;
-      const rm = document.createElement("button");
-      rm.className = "rm";
-      rm.textContent = "✕";
-      rm.addEventListener("click", () => {
-        pendingImages.splice(i, 1);
-        renderImgPreview();
-      });
-      thumb.appendChild(img);
-      thumb.appendChild(rm);
-      imgPreview.appendChild(thumb);
-    });
-  }
 
-  // Réduit la photo (1280 px max, JPEG) pour un envoi rapide
-  async function reduirePhoto(fichier) {
-    const url = URL.createObjectURL(fichier);
-    try {
-      const img = new Image();
-      img.src = url;
-      await img.decode();
-      const ratio = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
-      const toile = document.createElement("canvas");
-      toile.width = Math.max(1, Math.round(img.naturalWidth * ratio));
-      toile.height = Math.max(1, Math.round(img.naturalHeight * ratio));
-      const ctx = toile.getContext("2d");
-      ctx.fillStyle = "#fff";
-      ctx.fillRect(0, 0, toile.width, toile.height);
-      ctx.drawImage(img, 0, 0, toile.width, toile.height);
-      return toile.toDataURL("image/jpeg", 0.8);
-    } finally { URL.revokeObjectURL(url); }
-  }
+def sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
-  attachBtn.addEventListener("click", () => fileInput.click());
-  fileInput.addEventListener("change", async () => {
-    const files = Array.from(fileInput.files || []).filter(f => f.type.startsWith("image/"));
-    for (const f of files) {
-      if (pendingImages.length >= MAX_IMAGES) break;
-      let dataUrl;
-      try { dataUrl = await reduirePhoto(f); }
-      catch (e) { alert("Photo illisible : " + f.name); continue; }
-      pendingImages.push(dataUrl);
-    }
-    fileInput.value = "";
-    renderImgPreview();
-  });
 
-  // ---------- dictée vocale ----------
-  let recognizing = false;
-  let recognition = null;
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (SR) {
-    recognition = new SR();
-    recognition.lang = "fr-FR";
-    recognition.continuous = false;
-    recognition.interimResults = false;
-    recognition.onresult = (e) => {
-      const transcript = Array.from(e.results).map(r => r[0].transcript).join(" ");
-      textbox.value = (textbox.value ? textbox.value + " " : "") + transcript;
-      autoResize();
-    };
-    recognition.onend = () => { recognizing = false; micBtn.classList.remove("recording"); };
-    recognition.onerror = () => { recognizing = false; micBtn.classList.remove("recording"); };
-  }
-  micBtn.addEventListener("click", () => {
-    if (!recognition) { alert("La dictée vocale n'est pas supportée par ce navigateur."); return; }
-    if (recognizing) { recognition.stop(); return; }
-    recognizing = true;
-    micBtn.classList.add("recording");
-    recognition.start();
-  });
+def evenement_final(data: dict, model: str, debut: float) -> str:
+    """Réponse finale, avec le modèle réellement utilisé, les tokens et la durée."""
+    return sse("final", {
+        "text": data["choices"][0]["message"].get("content") or "(réponse vide du modèle)",
+        "model": model,
+        "tokens": (data.get("usage") or {}).get("total_tokens"),
+        "seconds": round(time.monotonic() - debut, 1),
+    })
 
-  // ---------- hauteur automatique du champ ----------
-  function autoResize() {
-    textbox.style.height = "auto";
-    textbox.style.height = Math.min(textbox.scrollHeight, 160) + "px";
-  }
-  textbox.addEventListener("input", autoResize);
-  textbox.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      send();
-    }
-  });
-  sendBtn.addEventListener("click", send);
+async def run_agent(messages: list[dict], choix: str = "primary"):
+    """Générateur : produit des événements SSE (status, compressed, final, error)."""
+    debut = time.monotonic()
 
-  // ---------- envoi ----------
-  function buildUserContent(text, images) {
-    if (!images.length) return text;
-    const content = [];
-    if (text) content.push({ type: "text", text });
-    for (const dataUrl of images) content.push({ type: "image_url", image_url: { url: dataUrl } });
-    return content;
-  }
+    # Compression si l'historique devient trop lourd
+    if len(messages) > COMPRESSION_TRIGGER:
+        yield sse("status", {"text": STATUS_COMPRESSING})
+        head, tail = messages[:-COMPRESSION_KEEP], messages[-COMPRESSION_KEEP:]
+        try:
+            summary = await summarize(head)
+            messages = [{"role": "system", "content": f"[RÉSUMÉ DE LA CONVERSATION PRÉCÉDENTE] {summary}"}, *tail]
+            yield sse("compressed", {"messages": messages})
+        except Exception as e:
+            log.warning("Compression échouée : %s", e)
 
-  async function send() {
-    if (sending) return;
-    const text = textbox.value.trim();
-    if (!text && pendingImages.length === 0) return;
-    if (!currentId || !conversations[currentId]) newConversation();
+    working = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
 
-    const conv = conversations[currentId];
-    const userContent = buildUserContent(text, pendingImages);
-    // "messages" = ce qui est affiché ; "contexte" = ce qui est envoyé au modèle (compressé si besoin)
-    if (!conv.contexte) conv.contexte = conv.messages.map(({ role, content }) => ({ role, content }));
-    conv.messages.push({ role: "user", content: userContent });
-    conv.contexte.push({ role: "user", content: userContent });
-    if (conv.messages.length === 1) conv.title = deriveTitle(text || "Photo");
-    saveStore();
-    renderSidebar();
-    addMessageEl("user", text, pendingImages.slice());
+    # Le modèle choisi passe en premier, l'autre sert de secours
+    premier, second = (MODEL_FALLBACK, MODEL_PRIMARY) if choix == "fallback" else (MODEL_PRIMARY, MODEL_FALLBACK)
+    for model, use_tools in ((premier, True), (premier, False), (second, False)):
+        try:
+            for _ in range(TOOL_MAX_ITER):
+                data = await call_openrouter(working, model, use_tools)
+                choice = data["choices"][0]["message"]
+                tool_calls = choice.get("tool_calls")
 
-    textbox.value = "";
-    autoResize();
-    pendingImages = [];
-    renderImgPreview();
+                if not tool_calls:
+                    yield evenement_final(data, model, debut)
+                    return
 
-    sending = true;
-    sendBtn.disabled = true;
-    showStatus("💭 Réflexion…");
+                working.append(choice)
+                for call in tool_calls:
+                    fn = call["function"]["name"]
+                    try:
+                        args = json.loads(call["function"].get("arguments") or "{}")
+                    except json.JSONDecodeError:
+                        args = {}
+                    if fn == "web_search":
+                        yield sse("status", {"text": STATUS_SEARCHING.format(query=args.get("query", ""))})
+                    elif fn == "fetch_url":
+                        yield sse("status", {"text": STATUS_READING.format(url=args.get("url", ""))})
+                    result = await run_tool(fn, args)
+                    working.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+            # trop d'itérations d'outils : on redemande une réponse finale sans outils
+            data = await call_openrouter(working, model, use_tools=False)
+            yield evenement_final(data, model, debut)
+            return
+        except Exception as e:
+            log.warning("Échec avec le modèle %s (tools=%s) : %s", model, use_tools, e)
+            continue
 
-    try {
-      const res = await fetch("/api/chat/stream", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages: conv.contexte, model: modelSelect.value }),
-      });
-      if (!res.ok || !res.body) throw new Error("Réponse serveur invalide (" + res.status + ")");
+    yield sse("error", {"text": "Tous les modèles ont échoué. Vérifiez OPENROUTER_API_KEY et les modèles configurés."})
 
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let finalText = "", meta = null, echec = false;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        const events = buf.split("\n\n");
-        buf = events.pop();
-        for (const chunk of events) {
-          if (!chunk.trim()) continue;
-          const lines = chunk.split("\n");
-          let event = "message", data = "{}";
-          for (const line of lines) {
-            if (line.startsWith("event: ")) event = line.slice(7).trim();
-            else if (line.startsWith("data: ")) data = line.slice(6);
-          }
-          let parsed;
-          try { parsed = JSON.parse(data); } catch (e) { continue; }
+# ==================== TELEGRAM ====================
+async def tg_api(method: str, **payload) -> dict:
+    payload = {cle: v for cle, v in payload.items() if v is not None}
+    async with httpx.AsyncClient(timeout=20) as client:
+        res = await client.post(f"{TELEGRAM_API}/{method}", json=payload)
+        data = res.json()
+    if not data.get("ok"):
+        log.warning("Telegram a refusé %s : %s", method, data.get("description"))
+    return data
 
-          if (event === "status") {
-            showStatus(parsed.text);
-          } else if (event === "compressed") {
-            conv.contexte = parsed.messages;
-            saveStore();
-          } else if (event === "final") {
-            finalText = parsed.text;
-            meta = { model: parsed.model, tokens: parsed.tokens, seconds: parsed.seconds };
-          } else if (event === "error") {
-            finalText = "❌ " + parsed.text;
-            echec = true;
-          }
-        }
-      }
 
-      clearStatus();
-      if (!finalText) throw new Error("connexion coupée avant la réponse");
-      conv.messages.push({ role: "assistant", content: finalText, meta });
-      if (!echec) conv.contexte.push({ role: "assistant", content: finalText });
-      saveStore();
-      // L'utilisateur a pu ouvrir une autre conversation pendant l'attente
-      if (conversations[currentId] === conv) addMessageEl("assistant", finalText, [], meta);
-    } catch (err) {
-      clearStatus();
-      addMessageEl("assistant", "❌ Erreur réseau : " + err.message);
-    } finally {
-      sending = false;
-      sendBtn.disabled = false;
-    }
-  }
+def split_markdown_blocks(text: str) -> list[tuple[str, str]]:
+    """Découpe en segments (type, contenu) : 'text' ou 'code'."""
+    parts, buf, in_code, lang = [], [], False, ""
+    lines = text.split("\n")
+    code_lines = []
+    text_lines = []
+    for line in lines:
+        if line.strip().startswith("```"):
+            if not in_code:
+                if text_lines:
+                    parts.append(("text", "\n".join(text_lines).strip()))
+                    text_lines = []
+                in_code = True
+                lang = line.strip()[3:]
+                code_lines = []
+            else:
+                parts.append(("code", "\n".join(code_lines)))
+                in_code = False
+        elif in_code:
+            code_lines.append(line)
+        else:
+            text_lines.append(line)
+    if text_lines:
+        parts.append(("text", "\n".join(text_lines).strip()))
+    if in_code and code_lines:
+        parts.append(("code", "\n".join(code_lines)))
+    return [p for p in parts if p[1].strip()]
 
-  // ---------- ouverture de la barre latérale ----------
-  menuToggle.addEventListener("click", () => sidebar.classList.toggle("collapsed"));
-  newChatBtn.addEventListener("click", () => {
-    if (innerWidth <= 720) sidebar.classList.add("collapsed");
-    newConversation();
-  });
-  if (innerWidth <= 720) sidebar.classList.add("collapsed");
 
-  // Affiche les vrais noms des modèles configurés sur le serveur
-  fetch("/api/config").then((r) => r.json()).then((c) => {
-    modelSelect.options[0].textContent = c.primary;
-    modelSelect.options[1].textContent = c.fallback;
-  }).catch(() => {});
+def escape_html(s: str) -> str:
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-  // ---------- démarrage ----------
-  loadStore();
-  const ids = Object.keys(conversations);
-  if (ids.length) {
-    currentId = ids.sort((a, b) => b.localeCompare(a))[0];
-  } else {
-    newConversation();
-  }
-  renderSidebar();
-  renderLog();
-})();
-</script>
-</body>
-</html>
+
+def decouper(texte: str, taille: int = 4000) -> list[str]:
+    """Telegram refuse les messages de plus de 4096 caractères : on coupe, si possible en fin de ligne."""
+    morceaux = []
+    while len(texte) > taille:
+        coupe = texte.rfind("\n", 0, taille)
+        if coupe <= 0:
+            coupe = taille
+        morceaux.append(texte[:coupe])
+        texte = texte[coupe:].removeprefix("\n")
+    morceaux.append(texte)
+    return [m for m in morceaux if m.strip()]
+
+async def send_telegram_reply(chat_id: int, text: str) -> None:
+    """Envoie la réponse en plusieurs messages : le code à part, pour qu'un copier-coller
+    sur un bloc de code ne récupère que le code, pas le texte autour."""
+    for kind, content in split_markdown_blocks(text):
+        for morceau in decouper(content):
+            if kind == "code":
+                await tg_api("sendMessage", chat_id=chat_id, text=f"<pre><code>{escape_html(morceau)}</code></pre>", parse_mode="HTML")
+            else:
+                await tg_api("sendMessage", chat_id=chat_id, text=morceau)
+
+# ==================== CYCLE DE VIE ====================
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    if TELEGRAM_API and APP_URL:
+        try:
+            await tg_api("setWebhook", url=f"{APP_URL}/telegram/webhook", secret_token=TELEGRAM_WEBHOOK_SECRET or None)
+            log.info("Webhook Telegram configuré sur %s", APP_URL)
+        except Exception as e:
+            log.warning("Configuration automatique du webhook impossible : %s", e)
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/")
+async def index():
+    return FileResponse("webapp/index.html")
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/config")
+async def config():
+    """Noms des modèles, affichés dans le sélecteur de l'interface."""
+    return {"primary": MODEL_PRIMARY, "fallback": MODEL_FALLBACK}
+
+class ChatRequest(BaseModel):
+    messages: list[dict]
+    model: str = "primary"
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(req: ChatRequest):
+    validate_messages(req.messages)
+    return StreamingResponse(run_agent(req.messages, req.model), media_type="text/event-stream")
+
+
+@app.post("/telegram/webhook")
+async def telegram_webhook(request: Request, taches: BackgroundTasks, x_telegram_bot_api_secret_token: str | None = Header(default=None)):
+    if TELEGRAM_WEBHOOK_SECRET and x_telegram_bot_api_secret_token != TELEGRAM_WEBHOOK_SECRET:
+        raise HTTPException(status_code=401, detail="Jeton secret invalide.")
+
+    update = await request.json()
+    message = update.get("message") or update.get("edited_message")
+    if not message:
+        return {"ok": True}
+
+    chat_id = message["chat"]["id"]
+    text = message.get("text", "")
+
+    if text == "/start":
+        await tg_api("sendMessage", chat_id=chat_id, text=TELEGRAM_WELCOME)
+        return {"ok": True}
+    if text == "/reset":
+        telegram_histories.pop(chat_id, None)
+        await tg_api("sendMessage", chat_id=chat_id, text=TELEGRAM_RESET_REPLY)
+        return {"ok": True}
+    if not text:
+        await tg_api("sendMessage", chat_id=chat_id, text="⚠️ Je ne lis que le texte sur Telegram pour l'instant.")
+        return {"ok": True}
+
+    # On répond tout de suite à Telegram et on traite ensuite : sinon, si le modèle
+    # est lent, Telegram renvoie le même message et le bot répond deux fois.
+    taches.add_task(repondre_telegram, chat_id, text)
+    return {"ok": True}
+
+async def repondre_telegram(chat_id: int, text: str) -> None:
+    _remember(chat_id, "user", text)
+
+    status_msg_id = None
+    final_text = "❌ Une erreur est survenue."
+    async for event_str in run_agent(telegram_histories[chat_id]):
+        # format reçu : "event: X\ndata: {...}\n\n"
+        lines = event_str.strip().split("\n")
+        event = lines[0].split(": ", 1)[1]
+        data = json.loads(lines[1].split(": ", 1)[1])
+
+        if event == "status":
+            if status_msg_id is None:
+                sent = await tg_api("sendMessage", chat_id=chat_id, text=data["text"])
+                status_msg_id = sent.get("result", {}).get("message_id")
+            else:
+                await tg_api("editMessageText", chat_id=chat_id, message_id=status_msg_id, text=data["text"])
+        elif event == "compressed":
+            telegram_histories[chat_id] = data["messages"]
+        elif event == "final":
+            final_text = data["text"]
+        elif event == "error":
+            final_text = f"❌ {data['text']}"
+
+    if status_msg_id:
+        try:
+            await tg_api("deleteMessage", chat_id=chat_id, message_id=status_msg_id)
+        except Exception:
+            pass
+
+    _remember(chat_id, "assistant", final_text)
+    await send_telegram_reply(chat_id, final_text)
+
+
+@app.get("/telegram/set_webhook")
+async def telegram_set_webhook(url: str | None = None):
+    target = url or APP_URL
+    if not target:
+        raise HTTPException(status_code=400, detail="Donnez ?url=https://votre-service.onrender.com ou définissez APP_URL.")
+    if not TELEGRAM_API:
+        raise HTTPException(status_code=500, detail="TELEGRAM_BOT_TOKEN manquant côté serveur.")
+    return await tg_api("setWebhook", url=f"{target}/telegram/webhook", secret_token=TELEGRAM_WEBHOOK_SECRET or None)
