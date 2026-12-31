@@ -373,8 +373,20 @@ def demande_groq(messages: list[dict], model: str, outils: list[dict] | None, re
         if m["role"] == "system":  # vérifier le code l'écrirait deux fois : trop long pour cette limite
             m["content"] = "\n".join(x for x in texte_seul(m["content"]).split("\n") if "verify_code" not in x)
         propres.append(m)
-    caracteres = taille(propres) + sum(len(json.dumps(m["tool_calls"])) for m in propres if m.get("tool_calls"))
-    reste = GROQ_TOKENS_MINUTE - caracteres // 3 - 1000 * nb_photos(propres) - (len(json.dumps(outils)) // 4 if outils else 0)
+    def reste_pour(liste: list[dict]) -> int:
+        caracteres = taille(liste) + sum(len(json.dumps(m["tool_calls"])) for m in liste if m.get("tool_calls"))
+        return GROQ_TOKENS_MINUTE - caracteres // 3 - 1000 * nb_photos(liste) - (len(json.dumps(outils)) // 4 if outils else 0)
+
+    # Plutôt que de laisser tomber Groq (rapide) quand la discussion est longue, on retire
+    # les plus vieux messages jusqu'à ce que ça rentre. On garde le système et le dernier échange.
+    while reste_pour(propres) < 1500 and len(propres) > 2:
+        # on ne retire qu'un vieux message simple : jamais un appel d'outil ou sa réponse (ils vont par paires)
+        i = next((k for k, m in enumerate(propres)
+                  if m["role"] != "system" and m["role"] != "tool" and not m.get("tool_calls")), None)
+        if i is None or i >= len(propres) - 1:
+            break
+        propres.pop(i)
+    reste = reste_pour(propres)
     if reste < 1500:
         raise ErreurModele(413, "trop long pour Groq")
     payload = {"model": model, "messages": propres, "stream": True, "stream_options": {"include_usage": True},
