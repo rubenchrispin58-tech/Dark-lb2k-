@@ -863,7 +863,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])  # la surveillance du site utilise HEAD
 async def index():
     return FileResponse("webapp/index.html")
 
