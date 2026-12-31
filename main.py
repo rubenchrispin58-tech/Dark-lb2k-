@@ -5,6 +5,7 @@ vrais outils : recherche web, lecture de page, vérification de code.
 
 Variables d'environnement :
   OPENROUTER_API_KEY        (obligatoire)
+  GROQ_API_KEY              (facultatif, recommandé : réponses beaucoup plus rapides)
   TELEGRAM_BOT_TOKEN        (obligatoire pour la partie Telegram)
   APP_URL                   (URL publique du service ; configure le webhook Telegram au démarrage)
   TELEGRAM_WEBHOOK_SECRET   (facultatif, recommandé : refuse les faux messages Telegram)
@@ -50,15 +51,25 @@ log = logging.getLogger("bot")
 
 # ==================== CONFIGURATION ====================
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TELEGRAM_WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "").strip()
 MODEL_RAPIDE = os.environ.get("MODEL_RAPIDE", "nvidia/nemotron-3.5-super-vl:free").strip()
 MODEL_PRIMARY = os.environ.get("MODEL_PRIMARY", "particle-ai/particle-1:free").strip()
 MODEL_FALLBACK = os.environ.get("MODEL_FALLBACK", "z-ai/glm-5.3:free").strip()
 MODEL_DERNIER_RECOURS = "openrouter/free"  # OpenRouter choisit lui-même un modèle gratuit disponible
+# Modèles chez Groq (préfixe « groq: »), utilisés seulement si GROQ_API_KEY est définie
+GROQ_TEXTE = ("groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b")
+GROQ_PHOTO = "groq:qwen/qwen3.8-27b"
+GROQ_MAX_PHOTOS = 3
+GROQ_TOKENS_MINUTE = 7600    # la limite gratuite est de 8000 tokens par minute, question comprise
+# Modèles gratuits d'OpenRouter capables de lire une photo
+MODELES_PHOTO = ("nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-26b-a4b-it:free",
+                 "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
 APP_URL = (os.environ.get("APP_URL") or os.environ.get("RENDER_EXTERNAL_URL", "")).strip().rstrip("/")
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}" if TELEGRAM_BOT_TOKEN else None
 
 MAX_IMAGES_PER_MESSAGE = 5
@@ -67,6 +78,7 @@ MAX_CONTINUATIONS = 4        # si une réponse est coupée par le modèle, on la
 SILENCE_MAX = 60             # secondes sans rien recevoir au milieu d'une réponse
 ATTENTE_RAPIDE = 7           # secondes pour commencer à répondre, sinon on change de modèle
 ATTENTE_CODE = 15
+ATTENTE_PHOTO = 20           # lire une image prend plus de temps
 PAUSE_PANNE = 600            # un modèle en panne est mis de côté pendant 10 minutes
 COMPRESSION_SEUIL = 160_000  # taille (en caractères) à partir de laquelle on compresse
 COMPRESSION_GARDE = 50_000   # taille des messages récents gardés mot pour mot
@@ -290,7 +302,7 @@ def validate_messages(messages: list[dict]) -> None:
             raise HTTPException(status_code=400, detail=f"Maximum {MAX_IMAGES_PER_MESSAGE} images par message.")
 
 
-# ==================== APPEL OPENROUTER (en direct) ====================
+# ==================== APPEL DES IA (en direct) ====================
 class ErreurModele(Exception):
     def __init__(self, code: int, message: str):
         super().__init__(message)
@@ -298,11 +310,11 @@ class ErreurModele(Exception):
 
 
 def expliquer(code: int, detail: str = "") -> str:
-    """Transforme une erreur OpenRouter en phrase claire."""
+    """Transforme une erreur en phrase claire."""
     connues = {
-        401: "clé OPENROUTER_API_KEY absente ou invalide",
-        402: "crédits OpenRouter insuffisants",
-        403: "accès refusé par OpenRouter",
+        401: "clé API absente ou invalide",
+        402: "crédits insuffisants",
+        403: "accès refusé",
         404: "modèle introuvable ou incompatible avec la demande (photo ou outils)",
         408: "le modèle met trop de temps à répondre",
         413: "conversation trop longue pour ce modèle",
@@ -312,7 +324,7 @@ def expliquer(code: int, detail: str = "") -> str:
     return connues.get(code) or f"erreur {code} {detail[:120]}".strip()
 
 
-def client_openrouter() -> httpx.AsyncClient:
+def client_ia() -> httpx.AsyncClient:
     """Une seule connexion gardée ouverte : chaque réponse démarre plus vite."""
     global _client
     if _client is None:
@@ -320,23 +332,55 @@ def client_openrouter() -> httpx.AsyncClient:
     return _client
 
 
-async def flux_openrouter(messages: list[dict], model: str, outils: bool, attente: float = SILENCE_MAX, reflechir: bool = True):
-    """Lit la réponse au fil de l'eau : ("reflexion", texte), ("texte", texte), puis ("fin", infos)."""
-    if not OPENROUTER_API_KEY:
-        raise ErreurModele(401, "clé absente")
-    payload = {"model": model, "messages": messages, "stream": True, "usage": {"include": True}}
-    if not reflechir:
-        payload["reasoning"] = {"enabled": False}
+def nb_photos(messages: list[dict]) -> int:
+    return sum(x.get("type") == "image_url" for m in messages if isinstance(m.get("content"), list) for x in m["content"])
+
+
+def demande_groq(messages: list[dict], model: str, outils: bool, reflechir: bool) -> dict:
+    """Prépare la demande pour Groq, qui limite la taille totale (question + réponse) par minute."""
+    propres = []
+    for m in messages:
+        m = {k: v for k, v in m.items() if k != "reasoning"}
+        if m["role"] == "system":  # vérifier le code l'écrirait deux fois : trop long pour cette limite
+            m["content"] = "\n".join(x for x in texte_seul(m["content"]).split("\n") if "verify_code" not in x)
+        propres.append(m)
+    caracteres = taille(propres) + sum(len(json.dumps(m["tool_calls"])) for m in propres if m.get("tool_calls"))
+    reste = GROQ_TOKENS_MINUTE - caracteres // 3 - 1000 * nb_photos(propres) - (300 if outils else 0)
+    if reste < 1500:
+        raise ErreurModele(413, "trop long pour Groq")
+    payload = {"model": model, "messages": propres, "stream": True, "stream_options": {"include_usage": True},
+               "max_completion_tokens": min(reste, 6000)}
+    if "gpt-oss" in model:
+        payload["reasoning_effort"] = "medium" if reflechir else "low"
+    else:
+        payload.update(reasoning_effort="none", reasoning_format="parsed")
     if outils:
-        payload["tools"] = TOOLS_SCHEMA
-    entetes = {"Authorization": f"Bearer {OPENROUTER_API_KEY}"}
+        payload["tools"] = [t for t in TOOLS_SCHEMA if t["function"]["name"] != "verify_code"]
+    return payload
+
+
+async def flux_modele(messages: list[dict], model: str, outils: bool, attente: float = SILENCE_MAX, reflechir: bool = True):
+    """Lit la réponse au fil de l'eau : ("reflexion", texte), ("texte", texte), puis ("fin", infos)."""
+    groq = model.startswith("groq:")
+    cle = GROQ_API_KEY if groq else OPENROUTER_API_KEY
+    if not cle:
+        raise ErreurModele(401, "clé absente")
+    if groq:
+        payload = demande_groq(messages, model.removeprefix("groq:"), outils, reflechir)
+    else:
+        payload = {"model": model, "messages": messages, "stream": True, "usage": {"include": True}}
+        if not reflechir:
+            payload["reasoning"] = {"enabled": False}
+        if outils:
+            payload["tools"] = TOOLS_SCHEMA
+    entetes = {"Authorization": f"Bearer {cle}"}
     appels: dict[int, dict] = {}
     fin = {"raison": None, "tokens": 0, "modele": model, "reflexion": ""}
-    client = client_openrouter()
+    client = client_ia()
     res = None
     limite = time.monotonic() + attente  # repoussée à chaque mot reçu
     try:
-        requete = client.build_request("POST", OPENROUTER_URL, headers=entetes, json=payload)
+        requete = client.build_request("POST", GROQ_URL if groq else OPENROUTER_URL, headers=entetes, json=payload)
         res = await asyncio.wait_for(client.send(requete, stream=True), attente)
         if res.status_code != 200:
             corps = (await asyncio.wait_for(res.aread(), 10)).decode(errors="replace")
@@ -358,8 +402,8 @@ async def flux_openrouter(messages: list[dict], model: str, outils: bool, attent
                 continue
             if data.get("error"):
                 err = data["error"]
-                code = err.get("code")
-                raise ErreurModele(code if isinstance(code, int) else 502, str(err.get("message", "")))
+                codes = [c for c in (err.get("code"), err.get("status_code")) if isinstance(c, int)]
+                raise ErreurModele(codes[0] if codes else 502, str(err.get("message", "")))
             fin["modele"] = data.get("model") or fin["modele"]
             if data.get("usage"):
                 fin["tokens"] = data["usage"].get("total_tokens") or 0
@@ -432,9 +476,9 @@ def point_de_coupe(messages: list[dict]) -> int:
 async def resumer(messages: list[dict]) -> str:
     dialogue = "\n\n".join(f"### {m['role']}\n{texte_seul(m.get('content'))}" for m in messages)
     demande = [{"role": "system", "content": PROMPT_RESUME}, {"role": "user", "content": dialogue[-600_000:]}]
-    for model in ordre_modeles(False):
+    for model in ordre_modeles("rapide"):
         try:
-            morceaux = [t async for genre, t in flux_openrouter(demande, model, False, 30) if genre == "texte"]
+            morceaux = [t async for genre, t in flux_modele(demande, model, False, 30) if genre == "texte"]
             if "".join(morceaux).strip():
                 return "".join(morceaux).strip()
         except ErreurModele as e:
@@ -469,11 +513,25 @@ def parle_de_code(messages: list[dict]) -> bool:
     return any(CODE.search(q) for q in questions[-2:])
 
 
-def ordre_modeles(code: bool) -> list[str]:
+def ordre_modeles(mode: str, photos: int = 0) -> list[str]:
     """Le plus adapté d'abord ; ceux qui viennent de tomber en panne passent à la fin."""
-    liste = (MODEL_PRIMARY, MODEL_FALLBACK, MODEL_RAPIDE) if code else (MODEL_RAPIDE, "nvidia/nemotron-3.5-lightning:free")
+    if photos:
+        liste = [*([GROQ_PHOTO] if photos <= GROQ_MAX_PHOTOS else []), *MODELES_PHOTO]
+    elif mode == "expert":
+        liste = [MODEL_PRIMARY, MODEL_FALLBACK, *GROQ_TEXTE, MODEL_RAPIDE]
+    elif mode == "code":
+        liste = [GROQ_TEXTE[0], MODEL_PRIMARY, MODEL_FALLBACK, MODEL_RAPIDE]
+    else:
+        liste = [*GROQ_TEXTE, MODEL_RAPIDE, "nvidia/nemotron-3.5-lightning:free"]
+    liste = [m for m in dict.fromkeys((*liste, MODEL_DERNIER_RECOURS)) if GROQ_API_KEY or not m.startswith("groq:")]
     maintenant = time.monotonic()
-    return sorted(dict.fromkeys((*liste, MODEL_DERNIER_RECOURS)), key=lambda m: en_panne.get(m, 0) > maintenant)
+    return sorted(liste, key=lambda m: en_panne.get(m, 0) > maintenant)
+
+
+def garder_photos_recentes(messages: list[dict]) -> list[dict]:
+    """Seules les photos des deux dernières questions sont renvoyées à l'IA."""
+    questions = [i for i, m in enumerate(messages) if m["role"] == "user"][-2:]
+    return [m if i in questions else {**m, "content": texte_seul(m.get("content"))} for i, m in enumerate(messages)]
 
 
 async def run_agent(messages: list[dict], choix: str = "auto"):
@@ -500,22 +558,31 @@ async def run_agent(messages: list[dict], choix: str = "auto"):
                                     "texte": "Compression impossible, je continue sans"})
 
     date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    messages = garder_photos_recentes(messages)
     working = [{"role": "system", "content": f"{SYSTEM_PROMPT}\n\nDate du jour : {date}."}, *messages]
 
-    code = choix == "code" or (choix != "rapide" and parle_de_code(messages))
-    modeles, attente = ordre_modeles(code), ATTENTE_CODE if code else ATTENTE_RAPIDE
+    photos = nb_photos(messages)
+    mode = "expert" if choix == "code" else "code" if choix != "rapide" and parle_de_code(messages) else "rapide"
+    code = mode != "rapide" and not photos
+    modeles = ordre_modeles(mode, photos)
+    attente = ATTENTE_PHOTO if photos else ATTENTE_CODE if code else ATTENTE_RAPIDE
     echecs: list[tuple[str, int, str]] = []
     tokens = 0
     tours = 0
+    acquis = ""        # début de réponse déjà terminé, qu'un autre modèle peut continuer
+    continuations = 0
+    epuises = set()    # services dont la clé ou la limite du jour ne permet plus rien
 
     for rang, model in enumerate(modeles):
+        service = "groq" if model.startswith("groq:") else "openrouter"
+        if service in epuises:
+            continue
         outils = True
         reflechir = code
         # Le dernier de la liste a plus de temps : il n'y a plus personne derrière
         delai = attente if rang + 1 < len(modeles) else SILENCE_MAX
         while True:
-            reponse = ""          # texte déjà montré à l'utilisateur
-            continuations = 0
+            reponse = acquis      # texte déjà montré à l'utilisateur
             try:
                 while True:
                     avec_outils = outils and tours < MAX_TOURS_OUTILS and not reponse
@@ -525,7 +592,7 @@ async def run_agent(messages: list[dict], choix: str = "auto"):
                     # Si on reprend au milieu d'un bloc de code, on retire un éventuel ``` rouvert par erreur
                     en_attente = "" if reponse.count("```") % 2 else None
                     fin = None
-                    async for genre, valeur in flux_openrouter(envoi, model, avec_outils, delai, reflechir):
+                    async for genre, valeur in flux_modele(envoi, model, avec_outils, delai, reflechir):
                         if genre == "reflexion":
                             yield sse("reflexion", {"texte": valeur})
                         elif genre == "outil":
@@ -576,6 +643,7 @@ async def run_agent(messages: list[dict], choix: str = "auto"):
 
                     if fin["raison"] == "length" and reponse and continuations < MAX_CONTINUATIONS:
                         continuations += 1
+                        acquis = reponse
                         continue
                     if not reponse.strip():
                         raise ErreurModele(502, "réponse vide")
@@ -585,9 +653,11 @@ async def run_agent(messages: list[dict], choix: str = "auto"):
                     return
             except ErreurModele as e:
                 log.warning("Échec avec %s (outils=%s) : %s %s", model, outils, e.code, e.message)
-                if reponse:
+                if reponse != acquis:
                     yield sse("effacer", {})
-                if not reflechir and e.code == 400:
+                    if acquis:
+                        yield sse("texte", {"texte": acquis})
+                if not reflechir and e.code == 400 and service == "openrouter":
                     reflechir = True  # certains modèles refusent qu'on coupe leur réflexion
                     continue
                 if outils and e.code in (400, 404, 422):
@@ -596,17 +666,23 @@ async def run_agent(messages: list[dict], choix: str = "auto"):
                 echecs.append((model, e.code, e.message))
                 break
         code_erreur, detail = echecs[-1][1:]
-        if code_erreur == 401:
-            break
-        if code_erreur == 429 and "per-day" in detail:
-            yield sse("error", {"text": "La limite gratuite d'OpenRouter pour aujourd'hui est atteinte. Elle se remet à zéro à minuit UTC."})
-            return
-        if code_erreur not in (400, 413):  # ces erreurs viennent de la demande, pas du modèle
+        limite_jour = code_erreur == 429 and re.search(r"per[- ]day", detail)
+        if code_erreur == 401 or (limite_jour and service == "openrouter"):
+            epuises.add(service)
+        elif code_erreur == 429:  # chez Groq, la limite revient chaque minute
+            en_panne[model] = time.monotonic() + (3600 if limite_jour else 60)
+        elif code_erreur not in (400, 404, 413):  # ces erreurs viennent de la demande, pas du modèle
             en_panne[model] = time.monotonic() + PAUSE_PANNE
         if rang + 1 < len(modeles):
-            yield sse("activite", {"texte": "Ce modèle est lent, j'en prends un autre"})
+            yield sse("activite", {"texte": "Je passe à une autre IA"})
 
-    lignes = [f"- {m} : {expliquer(c, d)}" for m, c, d in echecs]
+    if acquis:  # personne n'a pu continuer : on garde au moins ce qui est écrit
+        texte = acquis + ("\n```" if acquis.count("```") % 2 else "") + "\n\n*Réponse coupée : écris « continue » pour la suite.*"
+        yield sse("final", {"text": texte, "model": "", "tokens": tokens or None, "seconds": round(time.monotonic() - debut, 1)})
+        return
+    lignes = [f"- {m.removeprefix('groq:')} : {expliquer(c, d)}" for m, c, d in echecs]
+    if "openrouter" in epuises and any("day" in d for _, _, d in echecs):
+        lignes.append("\nLa limite gratuite d'OpenRouter pour aujourd'hui est atteinte. Elle revient à minuit UTC.")
     yield sse("error", {"text": "Aucune IA n'a pu répondre.\n" + "\n".join(lignes)})
 
 
