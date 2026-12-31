@@ -52,6 +52,8 @@ TELEGRAM_WELCOME = (
     "Écris-moi n'importe quoi. Je peux coder, chercher sur le web et lire des pages.\n"
     "Le code arrive dans un message séparé, facile à copier.\n\n"
     "/reset — oublier l'historique de cette discussion\n"
+    "/id — mon identifiant et mes essais\n"
+    "/code — activer l'accès à vie\n"
     "/support — contacter l'administrateur"
 )
 TELEGRAM_SUPPORT = "💬 Contacte l'administrateur sur WhatsApp : https://wa.me/50943528461"

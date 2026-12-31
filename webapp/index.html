@@ -3,77 +3,96 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0a0a0b">
-<meta name="apple-mobile-web-app-title" content="Dark b2k">
-<title>Dark b2k</title>
+<meta name="theme-color" content="#050506">
+<meta name="apple-mobile-web-app-title" content="Dark B2K">
+<title>Dark B2K</title>
 <style>
   :root {
-    --rouge: #ff2d3f; --rouge-sombre: #3a0d13; --fond: #0a0a0b; --panneau: #131315; --panneau-2: #1c1c1f;
-    --trait: #2a2a2e; --discret: #9b9ba3; --texte: #f0f0f2; --orange: #ff7a4d;
-    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --rouge: #ff1f33; --rouge-sombre: #2a080d; --rouge-trait: #6b1420; --rouge-clair: #ff7f8a; --lueur: rgba(255,31,51,.16);
+    --fond: #050506; --panneau: #0d0d0f; --panneau-2: #161619; --trait: #26262a; --discret: #93939c; --texte: #f1f1f3; --orange: #ff7a4d;
+    --taille: 16px; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   }
+  [data-couleur="violet"] { --rouge: #9a5cff; --rouge-sombre: #180d2b; --rouge-trait: #45278a; --rouge-clair: #c3a1ff; --lueur: rgba(154,92,255,.17); }
+  [data-couleur="bleu"] { --rouge: #2f7dff; --rouge-sombre: #071730; --rouge-trait: #1c4488; --rouge-clair: #8bb6ff; --lueur: rgba(47,125,255,.17); }
+  [data-couleur="vert"] { --rouge: #0c9f55; --rouge-sombre: #06200f; --rouge-trait: #14613a; --rouge-clair: #5fdc9b; --lueur: rgba(18,190,102,.15); }
   * { box-sizing: border-box; }
   /* Page fixe : seule la discussion défile */
-  html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; background: var(--fond); color: var(--texte);
-    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%;
+    background: var(--fond); color: var(--texte); font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
   body { display: flex; position: fixed; inset: 0; height: var(--haut, 100dvh); }
-  button, select { touch-action: manipulation; }
   button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
-  button:focus-visible, select:focus-visible, summary:focus-visible { outline: 2px solid var(--rouge); outline-offset: 2px; }
+  button, select, label { touch-action: manipulation; }
+  button:focus-visible, select:focus-visible, summary:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--rouge); outline-offset: 2px; }
   svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
   [hidden] { display: none !important; }
+  .marque { font-family: var(--mono); font-weight: 800; letter-spacing: .02em; white-space: nowrap; }
+  .marque b { color: var(--rouge); font-weight: 800; text-shadow: 0 0 14px var(--lueur); }
 
   /* ---------- Barre latérale ---------- */
-  #lateral { width: 270px; flex: none; height: 100%; background: var(--panneau); border-right: 1px solid var(--trait);
-    display: flex; flex-direction: column; padding-top: env(safe-area-inset-top); }
+  #lateral { width: 290px; flex: none; height: 100%; background: var(--panneau); border-right: 1px solid var(--trait);
+    display: flex; flex-direction: column; padding: calc(18px + env(safe-area-inset-top)) 16px calc(12px + env(safe-area-inset-bottom)); }
   #lateral.ferme { display: none; }
-  #lateral h1 { font-size: 18px; margin: 0; padding: 18px 18px 10px; }
-  #nouvelle { margin: 4px 12px 12px; padding: 10px 14px; border-radius: 12px; background: var(--rouge); color: #fff; font-weight: 600; }
-  #liste { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px; }
-  .conv { display: flex; align-items: center; border-radius: 10px; color: var(--discret); }
-  .conv.actif, .conv:hover { background: var(--panneau-2); color: var(--texte); }
-  .conv .ouvrir { flex: 1; min-width: 0; text-align: left; padding: 10px 12px; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .conv .suppr { padding: 10px 12px; color: var(--discret); }
+  .entete { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+  .entete .marque { font-size: 21px; }
+  #etat { font: 600 12px/1 var(--mono); color: var(--rouge-clair); border: 1px solid var(--rouge-trait); background: var(--rouge-sombre); border-radius: 12px; padding: 6px 10px; }
+  #etat.hors { color: var(--discret); border-color: var(--trait); background: none; }
+  #nouvelle { padding: 11px; border: 1px solid var(--rouge); border-radius: 10px; font: 600 15px/1.3 var(--mono); }
+  #nouvelle:hover { background: var(--rouge-sombre); }
+  .rubrique { display: flex; justify-content: space-between; font-size: 13px; color: var(--discret); margin: 20px 2px 8px; }
+  .choix-modele { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 10px 12px; border: 1px solid var(--trait);
+    border-radius: 10px; background: var(--panneau-2); font: 600 14px/1.3 var(--mono); text-align: left; }
+  .choix-modele svg { width: 16px; height: 16px; transform: rotate(90deg); color: var(--discret); }
+  #liste { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; margin: 0 -6px; padding: 0 6px; }
+  .conv { display: flex; align-items: center; border-left: 3px solid transparent; border-radius: 4px 8px 8px 4px; color: var(--discret); }
+  .conv.actif { background: var(--panneau-2); color: var(--texte); border-left-color: var(--rouge); }
+  .conv:hover { color: var(--texte); }
+  .conv .ouvrir { flex: 1; min-width: 0; text-align: left; padding: 10px; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .conv .suppr { padding: 12px; color: var(--discret); }
   .conv .suppr:hover { color: var(--rouge); }
   .conv .suppr svg { width: 16px; height: 16px; display: block; }
-  #lateral footer { padding: 12px 18px; font-size: 12px; color: var(--discret); border-top: 1px solid var(--trait); }
-  .lien { display: flex; align-items: center; gap: 10px; margin: 8px 12px 0; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--trait);
-    background: var(--panneau-2); color: var(--texte); text-decoration: none; font-size: 15px; font-weight: 600; }
+  .bas { border-top: 1px solid var(--trait); margin-top: 8px; padding-top: 8px; }
+  .lien { display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px 8px; border-radius: 8px; color: var(--texte); text-decoration: none; font-size: 15px; text-align: left; }
+  .lien:hover { background: var(--panneau-2); }
+  .lien svg { color: var(--rouge); }
   #voile { display: none; }
-  dialog { width: min(340px, calc(100vw - 40px)); padding: 22px; border: 1px solid var(--trait); border-radius: 20px; background: var(--panneau-2); color: var(--texte); }
-  dialog::backdrop { background: rgba(0,0,0,.65); }
-  dialog h2 { font-size: 18px; line-height: 1.35; margin: 0 0 6px; }
-  dialog p { margin: 0 0 18px; color: var(--discret); font-size: 14.5px; overflow-wrap: anywhere; }
-  dialog div { display: flex; justify-content: flex-end; gap: 8px; }
 
   /* ---------- Zone principale ---------- */
-  #zone { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; }
-  #haut { display: flex; gap: 10px; padding: calc(10px + env(safe-area-inset-top)) 14px 10px; }
-  .rond { width: 44px; height: 44px; border-radius: 50%; background: var(--panneau); border: 1px solid var(--trait); display: grid; place-items: center; flex: none; }
-  #modele { flex: 1; max-width: 340px; min-width: 0; height: 44px; border-radius: 22px; padding: 0 16px; background: var(--panneau); color: var(--texte);
-    border: 1px solid var(--trait); font-family: inherit; font-size: 16px; font-weight: 600; text-overflow: ellipsis; }
-  #journal { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 0 20px; }
+  #zone { flex: 1; min-width: 0; height: 100%; display: flex; flex-direction: column; background: radial-gradient(120% 55% at 50% 0, var(--lueur), transparent 70%); }
+  #haut { display: flex; align-items: center; gap: 10px; padding: calc(9px + env(safe-area-inset-top)) 14px 9px; border-bottom: 1px solid var(--trait); }
+  #haut .marque { font-size: 19px; }
+  .icone-bouton { width: 42px; height: 42px; display: grid; place-items: center; flex: none; border-radius: 10px; }
+  .icone-bouton:hover { background: var(--panneau-2); }
+  #haut .choix-modele { width: auto; min-width: 0; margin-left: auto; padding: 8px 10px; color: var(--rouge-clair); font-size: 13px; }
+  #haut .choix-modele span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #journal { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px 0 20px; font-size: var(--taille); }
   .ligne { max-width: 800px; margin: 0 auto; padding: 10px 18px; }
-  #accueil { text-align: center; padding-top: 20vh; color: var(--discret); }
-  #accueil h2 { color: var(--texte); font-size: 26px; margin: 0 0 6px; }
+  .assistant::before { content: "b2k"; display: grid; place-items: center; width: 34px; height: 34px; margin-bottom: 8px; border: 1px solid var(--rouge); border-radius: 8px;
+    background: var(--rouge-sombre); color: var(--rouge-clair); font: 700 12px/1 var(--mono); }
+  #accueil { max-width: 560px; margin: 0 auto; padding: 12vh 20px 0; }
+  #accueil .marque { font-size: 34px; line-height: 1.2; }
+  #accueil p { color: var(--discret); margin: 6px 0 22px; }
+  #accueil button { display: block; width: 100%; text-align: left; padding: 13px 14px; margin-bottom: 8px; border: 1px solid var(--trait); border-radius: 10px; background: var(--panneau); font-size: 15px; }
+  #accueil button:hover { border-color: var(--rouge); }
 
-  .utilisateur .bulle { margin-left: auto; width: fit-content; max-width: 85%; padding: 10px 16px; border-radius: 20px 20px 6px 20px;
-    background: var(--rouge-sombre); border: 1px solid #5a1820; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .utilisateur .bulle { margin-left: auto; width: fit-content; max-width: 88%; padding: 11px 16px; border-radius: 12px 12px 3px 12px;
+    background: var(--panneau-2); border: 1px solid var(--trait); white-space: pre-wrap; overflow-wrap: anywhere; }
   .photos { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-bottom: 6px; }
-  .photos img { width: 110px; height: 110px; object-fit: cover; border-radius: 12px; }
-  .edition textarea { width: 100%; min-height: 110px; background: var(--panneau); color: var(--texte); border: 1px solid var(--rouge); border-radius: 14px; padding: 12px; font: inherit; }
+  .photos img { width: 110px; height: 110px; object-fit: cover; border-radius: 10px; }
+  .edition textarea { width: 100%; min-height: 110px; background: var(--panneau); color: var(--texte); border: 1px solid var(--rouge); border-radius: 10px; padding: 12px; font: inherit; font-size: 16px; }
   .edition div { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 
-  .bouton { padding: 8px 16px; border-radius: 18px; border: 1px solid var(--trait); background: var(--panneau-2); font-size: 14px; font-weight: 600; }
+  .bouton { padding: 9px 16px; border-radius: 9px; border: 1px solid var(--trait); background: var(--panneau-2); font-size: 15px; font-weight: 600; }
   .bouton.plein { background: var(--rouge); border-color: var(--rouge); color: #fff; }
+  .bouton:disabled { opacity: .5; }
 
   .actions { display: flex; align-items: center; gap: 2px; margin-top: 4px; color: var(--discret); flex-wrap: wrap; }
   .utilisateur .actions { justify-content: flex-end; }
-  .actions button { min-width: 38px; height: 36px; padding: 0 9px; border-radius: 10px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+  .actions button { min-width: 38px; height: 36px; padding: 0 9px; border-radius: 8px; display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
   .actions button:hover { background: var(--panneau-2); color: var(--texte); }
   .actions button.actif { color: var(--rouge); }
   .actions svg { width: 18px; height: 18px; }
-  .infos { font-size: 12px; color: var(--discret); margin-top: 2px; overflow-wrap: anywhere; }
+  .infos { font: 12px/1.5 var(--mono); color: var(--discret); margin-top: 2px; overflow-wrap: anywhere; }
+  .sans-infos .infos { display: none; }
 
   /* ---------- Étapes ---------- */
   .etapes { margin-bottom: 10px; font-size: 14.5px; color: var(--discret); }
@@ -98,16 +117,16 @@
   .rendu { overflow-wrap: anywhere; }
   .rendu > :first-child { margin-top: 0; } .rendu > :last-child { margin-bottom: 0; }
   .rendu p { margin: 0 0 12px; }
-  .rendu h3 { font-size: 18px; line-height: 1.35; margin: 20px 0 8px; }
+  .rendu h3 { font-size: 1.12em; line-height: 1.35; margin: 20px 0 8px; }
   .rendu ul, .rendu ol { margin: 0 0 12px; padding-left: 24px; } .rendu li { margin: 4px 0; }
   .rendu li.sous { margin-left: 20px; }
   .rendu blockquote { margin: 0 0 12px; padding-left: 14px; border-left: 3px solid var(--rouge); color: var(--discret); }
   .rendu hr { border: 0; border-top: 1px solid var(--trait); margin: 18px 0; }
-  .rendu a { color: #ff8a94; }
+  .rendu a { color: var(--rouge-clair); }
   .rendu :not(pre) > code { font: 14px var(--mono); color: var(--orange); background: var(--panneau); border: 1px solid var(--trait); border-radius: 6px; padding: 1px 5px; }
-  .tableau { overflow-x: auto; margin-bottom: 12px; } .tableau table { border-collapse: collapse; font-size: 14.5px; }
+  .tableau { overflow-x: auto; margin-bottom: 12px; } .tableau table { border-collapse: collapse; font-size: .92em; }
   .tableau th, .tableau td { border: 1px solid var(--trait); padding: 6px 10px; text-align: left; overflow-wrap: normal; }
-  .code { border: 1px solid var(--trait); border-radius: 16px; background: var(--panneau); overflow: hidden; margin: 0 0 14px; }
+  .code { border: 1px solid var(--trait); border-radius: 10px; background: #050506; overflow: hidden; margin: 0 0 14px; }
   .code header { display: flex; align-items: center; justify-content: space-between; padding: 5px 6px 5px 16px; border-bottom: 1px solid var(--trait); font-size: 13.5px; color: var(--discret); }
   .code header div { display: flex; }
   .code header button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; border-radius: 8px; }
@@ -119,80 +138,196 @@
 
   .dialogue { display: flex; flex-direction: column; gap: 8px; margin: 0 0 14px; }
   .dialogue > div { max-width: 85%; padding: 8px 14px 10px; border-radius: 18px 18px 18px 6px; background: var(--panneau-2); border: 1px solid var(--trait); overflow-wrap: anywhere; }
-  .dialogue > .toi { align-self: flex-end; background: var(--rouge-sombre); border-color: #5a1820; border-radius: 18px 18px 6px 18px; }
-  .dialogue b { display: block; font-size: 13px; color: #ff8a94; }
+  .dialogue > .toi { align-self: flex-end; background: var(--rouge-sombre); border-color: var(--rouge-trait); border-radius: 18px 18px 6px 18px; }
+  .dialogue b { display: block; font-size: 13px; color: var(--rouge-clair); }
   .dialogue em { color: var(--discret); }
   .phrase { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 12px; padding: 8px 6px 8px 14px; border-left: 3px solid var(--rouge); background: var(--panneau); border-radius: 0 12px 12px 0; }
   .phrase span { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .phrase button { padding: 4px 8px; color: var(--discret); } .phrase svg { width: 17px; height: 17px; display: block; }
 
-  .panne { border: 1px solid #5a1820; background: #1a0c0e; border-radius: 16px; padding: 14px 16px; }
-  .panne p { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14.5px; }
+  .panne { border: 1px solid var(--rouge-trait); background: var(--rouge-sombre); border-radius: 10px; padding: 14px 16px; }
+  .panne p { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; }
   .panne div { display: flex; gap: 8px; flex-wrap: wrap; }
 
   /* ---------- Saisie ---------- */
   #saisie { width: 100%; max-width: 800px; margin: 0 auto; padding: 6px 14px calc(12px + env(safe-area-inset-bottom)); }
+  #essais { display: flex; justify-content: center; gap: 8px; width: 100%; padding: 4px 0 10px; font-size: 14px; color: var(--discret); }
+  #essais b { color: var(--rouge-clair); }
   #apercu { display: flex; gap: 8px; flex-wrap: wrap; }
   #apercu > div { position: relative; margin-bottom: 8px; }
-  #apercu img { width: 60px; height: 60px; object-fit: cover; border-radius: 12px; display: block; }
+  #apercu img { width: 60px; height: 60px; object-fit: cover; border-radius: 10px; display: block; }
   #apercu button { position: absolute; top: -8px; right: -8px; width: 26px; height: 26px; border-radius: 50%; background: var(--rouge); color: #fff; font-size: 13px; line-height: 1; }
-  #barre { display: flex; align-items: flex-end; gap: 6px; background: var(--panneau); border: 1px solid var(--trait); border-radius: 28px; padding: 6px; }
-  #barre:focus-within { border-color: #5a1820; }
-  #barre button { width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; flex: none; }
-  #plus { background: var(--panneau-2); }
-  #micro { color: var(--discret); }
+  #barre { background: var(--panneau); border: 1px solid var(--trait); border-radius: 14px; padding: 8px; }
+  #barre:focus-within { border-color: var(--rouge); box-shadow: 0 0 18px var(--lueur); }
+  #barre > div { display: flex; align-items: center; gap: 2px; }
+  #texte { display: block; width: 100%; background: none; border: 0; outline: 0; resize: none; color: var(--texte); font-family: inherit; font-size: 17px; line-height: 1.45; padding: 6px 8px; max-height: 170px; }
+  #texte::placeholder { color: #7c7c85; }
+  #plus, #micro { color: var(--rouge-clair); }
   #micro.ecoute { background: var(--rouge); color: #fff; animation: pulse 1.2s infinite; }
   @keyframes pulse { 50% { opacity: .55; } }
-  #envoyer { background: var(--rouge); color: #fff; }
-  #envoyer:disabled { background: var(--panneau-2); color: var(--discret); }
-  #texte { flex: 1; min-width: 0; background: none; border: 0; outline: 0; resize: none; color: var(--texte); font-family: inherit; font-size: 17px; line-height: 1.45; padding: 9px 4px; max-height: 170px; }
-  #texte::placeholder { color: #75757d; }
-  #avis { max-width: 800px; margin: 0 auto 6px; padding: 10px 14px; border-radius: 12px; background: var(--panneau-2); border: 1px solid var(--trait); font-size: 14px; }
+  #envoyer { margin-left: auto; height: 42px; padding: 0 16px; border-radius: 9px; background: var(--rouge); color: #fff; display: inline-flex; align-items: center; gap: 8px; font: 700 15px/1 var(--mono); }
+  #envoyer:disabled { background: var(--panneau-2); color: #7c7c85; }
+  #avis { margin: 0 0 8px; padding: 10px 14px; border-radius: 10px; background: var(--panneau-2); border: 1px solid var(--trait); font-size: 14px; }
+
+  /* ---------- Fenêtres ---------- */
+  dialog { width: min(360px, calc(100vw - 32px)); padding: 22px; border: 1px solid var(--trait); border-radius: 16px; background: var(--panneau); color: var(--texte); }
+  dialog::backdrop { background: rgba(0,0,0,.72); }
+  dialog h2 { font-size: 19px; line-height: 1.35; margin: 0 0 6px; }
+  dialog p { margin: 0 0 16px; color: var(--discret); font-size: 15px; overflow-wrap: anywhere; }
+  .boutons { display: flex; justify-content: flex-end; gap: 8px; }
+  .modele { display: block; width: 100%; text-align: left; padding: 13px 14px; margin-bottom: 8px; border: 1px solid var(--trait); border-radius: 10px; background: var(--panneau-2); }
+  .modele strong { display: flex; justify-content: space-between; gap: 8px; font: 700 16px/1.4 var(--mono); }
+  .modele strong span { font-size: 12px; color: var(--rouge-clair); }
+  .modele small { display: block; font-size: 14px; line-height: 1.45; color: var(--discret); }
+  .modele[aria-pressed="true"] { border-color: var(--rouge); background: var(--rouge-sombre); }
+  #offre ol { margin: 0 0 16px; padding-left: 22px; font-size: 15px; } #offre li { margin-bottom: 6px; }
+  #offre .prix { font: 800 38px/1.1 var(--mono); margin: 4px 0 10px; } #offre .prix small { font: 500 15px/1 -apple-system, sans-serif; color: var(--discret); }
+  .colonne { display: grid; gap: 8px; } .colonne .bouton { text-align: center; text-decoration: none; color: #fff; }
+  code.id { font: 700 15px var(--mono); color: var(--rouge-clair); user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
+
+  #parametres { width: min(560px, 100vw); max-width: none; height: 100%; max-height: none; margin: 0 auto; border-radius: 0; border-width: 0 1px; padding: 0; }
+  #parametres[open] { display: flex; flex-direction: column; }
+  #parametres > header { display: flex; align-items: center; justify-content: space-between; padding: calc(12px + env(safe-area-inset-top)) 10px 10px 20px; border-bottom: 1px solid var(--trait); }
+  #parametres > header h2 { margin: 0; }
+  #parametres > div { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 20px calc(30px + env(safe-area-inset-bottom)); }
+  #parametres h3 { font-size: 16px; margin: 26px 0 8px; color: var(--rouge-clair); }
+  .groupe { border: 1px solid var(--trait); border-radius: 12px; background: var(--panneau-2); }
+  .groupe > * { display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; min-height: 50px; padding: 9px 14px; font-size: 16px; text-align: left; }
+  .groupe > * + * { border-top: 1px solid var(--trait); }
+  .groupe .haut { display: block; } .groupe .haut > span { display: block; margin-bottom: 6px; }
+  .groupe select { max-width: 60%; background: var(--panneau); color: var(--texte); border: 1px solid var(--trait); border-radius: 8px; padding: 7px 8px; font: inherit; }
+  .champ { width: 100%; background: var(--panneau); color: var(--texte); border: 1px solid var(--trait); border-radius: 8px; padding: 9px 10px; font: inherit; }
+  .groupe input[type="checkbox"] { width: 24px; height: 24px; accent-color: var(--rouge); flex: none; }
+  .avec-bouton { display: flex; gap: 8px; } .avec-bouton .champ { min-width: 0; }
+  .danger { color: #ff6b76; }
+  .note { color: var(--discret); font-size: 14px; line-height: 1.5; margin: 8px 2px 0; }
 
   @media (max-width: 760px) {
-    #lateral { position: fixed; inset: 0 auto 0 0; z-index: 20; width: min(300px, 84vw); }
-    #lateral:not(.ferme) ~ #voile { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 10; }
+    #lateral { position: fixed; top: 0; bottom: 0; left: 0; z-index: 20; width: min(310px, 86vw); }
+    #lateral:not(.ferme) ~ #voile { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.72); z-index: 10; }
   }
 </style>
 </head>
 <body>
 
-<nav id="lateral" class="ferme" aria-label="Conversations">
-  <h1>Dark b2k</h1>
-  <button id="nouvelle">Nouvelle conversation</button>
+<nav id="lateral" class="ferme" aria-label="Menu">
+  <div class="entete"><span class="marque">DARK <b>B2K</b></span><span id="etat" role="status">En ligne</span></div>
+  <button id="nouvelle">+ Nouvelle session</button>
+  <div class="rubrique"><span>Modèle actif</span></div>
+  <button class="choix-modele"><span></span></button>
+  <div class="rubrique"><span>Sessions récentes</span><span id="nombre"></span></div>
   <div id="liste"></div>
-  <a class="lien" id="support" href="https://wa.me/50943528461" target="_blank" rel="noopener noreferrer"><span>Contacter l'administrateur</span></a>
-  <footer style="margin-top: 12px">Historique gardé dans ce navigateur</footer>
+  <div class="bas">
+    <button class="lien" id="ouvrir-offre" hidden><span></span></button>
+    <button class="lien" id="ouvrir-parametres"><span>Paramètres</span></button>
+    <a class="lien" id="support" href="https://wa.me/50943528461" target="_blank" rel="noopener noreferrer"><span>Contacter l'administrateur</span></a>
+  </div>
 </nav>
 <div id="voile"></div>
 
 <main id="zone">
   <div id="haut">
-    <button class="rond" id="menu" aria-label="Ouvrir le menu"></button>
-    <select id="modele" aria-label="Mode de réponse">
-      <option value="auto">Dark b2k · Auto</option>
-      <option value="rapide">Rapide · discussion</option>
-      <option value="code">Expert · code</option>
-    </select>
+    <button class="icone-bouton" id="menu" aria-label="Ouvrir le menu"></button>
+    <span class="marque">DARK <b>B2K</b></span>
+    <button class="choix-modele" aria-label="Changer de modèle"><span></span></button>
   </div>
   <div id="journal"></div>
   <div id="saisie">
     <div id="avis" role="status" hidden></div>
+    <button id="essais" hidden></button>
     <div id="apercu"></div>
     <div id="barre">
-      <button id="plus" aria-label="Ajouter des photos (5 maximum)"></button>
-      <input type="file" id="fichiers" accept="image/*" multiple hidden>
-      <textarea id="texte" rows="1" placeholder="Écris ton message…" aria-label="Message"></textarea>
-      <button id="micro" aria-label="Dicter"></button>
-      <button id="envoyer" aria-label="Envoyer"></button>
+      <textarea id="texte" rows="1" placeholder="Écris une commande pour Dark B2K…" aria-label="Message"></textarea>
+      <div>
+        <button class="icone-bouton" id="plus" aria-label="Ajouter des photos (5 maximum)"></button>
+        <input type="file" id="fichiers" accept="image/*" multiple hidden>
+        <button class="icone-bouton" id="micro" aria-label="Dicter"></button>
+        <button id="envoyer"></button>
+      </div>
     </div>
   </div>
 </main>
 
+<dialog id="modeles" aria-label="Choisir un modèle"><h2>Choisis ton modèle</h2><p></p><div></div></dialog>
+
+<dialog id="offre" aria-labelledby="titre-offre">
+  <h2 id="titre-offre">Accès à vie</h2>
+  <p id="raison"></p>
+  <div class="prix"><span id="prix"></span> <small>une seule fois</small></div>
+  <ol>
+    <li>Écris à l'administrateur sur WhatsApp pour payer.</li>
+    <li>Ton identifiant est déjà dans le message : <code class="id"></code></li>
+    <li>Colle ici le code que tu reçois.</li>
+  </ol>
+  <div class="colonne">
+    <a class="bouton plein" id="payer" target="_blank" rel="noopener noreferrer">Payer sur WhatsApp</a>
+    <button class="bouton" id="jai-code">J'ai déjà un code</button>
+    <button class="bouton" id="plus-tard">Plus tard</button>
+  </div>
+</dialog>
+
 <dialog id="confirmer" aria-labelledby="question">
-  <h2 id="question">Voulez-vous vraiment supprimer la conversation ?</h2>
+  <h2 id="question"></h2>
   <p></p>
-  <div><button class="bouton" id="non">Annuler</button><button class="bouton plein" id="oui">Supprimer</button></div>
+  <div class="boutons"><button class="bouton" id="non">Annuler</button><button class="bouton plein" id="oui">Supprimer</button></div>
+</dialog>
+
+<dialog id="parametres" aria-labelledby="titre-parametres">
+  <header><h2 id="titre-parametres">Paramètres</h2><button class="icone-bouton" id="fermer-parametres" aria-label="Fermer"></button></header>
+  <div>
+    <h3>Mon compte</h3>
+    <div class="groupe">
+      <div><span>Formule</span><strong id="formule"></strong></div>
+      <div><span>Identifiant</span><code class="id"></code></div>
+      <button id="offre-parametres"><span>Obtenir l'accès à vie</span></button>
+      <div class="haut" id="zone-code"><span>Activer un code</span>
+        <form class="avec-bouton" id="form-code"><input class="champ" id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Code d'accès"><button class="bouton plein">Activer</button></form>
+      </div>
+    </div>
+    <p class="note" id="retour-code" role="status" hidden></p>
+
+    <div id="admin" hidden>
+      <h3>Administrateur</h3>
+      <div class="groupe"><div class="haut"><span>Créer un code pour un client</span>
+        <form class="avec-bouton" id="form-admin"><input class="champ" id="id-client" placeholder="Son identifiant" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Identifiant du client"><button class="bouton plein">Créer</button></form>
+      </div></div>
+      <p class="note" id="retour-admin" role="status" hidden></p>
+    </div>
+
+    <h3>Apparence</h3>
+    <div class="groupe">
+      <label><span>Couleur</span><select data-reglage="couleur"><option value="rouge">Rouge</option><option value="violet">Violet</option><option value="bleu">Bleu</option><option value="vert">Vert</option></select></label>
+      <label><span>Taille du texte</span><select data-reglage="taille"><option value="15">Petite</option><option value="16">Normale</option><option value="18">Grande</option><option value="20">Très grande</option></select></label>
+      <label><span>Montrer l'IA utilisée</span><input type="checkbox" data-reglage="infos"></label>
+    </div>
+
+    <h3>Réponses</h3>
+    <div class="groupe">
+      <label class="haut"><span>Comment veux-tu qu'on t'appelle ?</span><input class="champ" data-reglage="nom" maxlength="40" autocomplete="off"></label>
+      <label class="haut"><span>Consignes pour toutes les réponses</span><textarea class="champ" data-reglage="consignes" rows="3" maxlength="600" placeholder="Ex. : réponds court, je code surtout en Python"></textarea></label>
+      <label><span>La touche Entrée envoie</span><input type="checkbox" data-reglage="entree"></label>
+    </div>
+
+    <h3>Voix</h3>
+    <div class="groupe">
+      <label><span>Langue</span><select data-reglage="langue"><option value="fr-FR">Français</option><option value="en-US">Anglais</option><option value="es-ES">Espagnol</option></select></label>
+      <label><span>Vitesse de lecture</span><select data-reglage="vitesse"><option value="0.85">Lente</option><option value="1">Normale</option><option value="1.2">Rapide</option></select></label>
+    </div>
+
+    <h3>Données</h3>
+    <div class="groupe">
+      <button id="exporter"><span>Télécharger mes conversations</span></button>
+      <button id="tout-supprimer" class="danger"><span>Supprimer toutes les conversations</span></button>
+    </div>
+    <p class="note">Tes conversations sont gardées seulement dans ce navigateur. Pour répondre, tes messages et photos sont envoyés à des services d'IA (Groq, OpenRouter et leurs partenaires), qui peuvent les enregistrer. N'écris pas de mot de passe ni d'information privée.</p>
+
+    <h3>Aide</h3>
+    <div class="groupe">
+      <a class="lien" href="https://t.me/Darkb2k_bot" target="_blank" rel="noopener noreferrer"><span>Dark B2K sur Telegram</span></a>
+      <a class="lien" href="https://wa.me/50943528461" target="_blank" rel="noopener noreferrer"><span>Contacter l'administrateur</span></a>
+    </div>
+    <p class="note">Dark B2K, version 3.0. L'IA peut se tromper : vérifie les informations importantes.</p>
+  </div>
 </dialog>
 
 <script>
@@ -212,14 +347,20 @@
     son: '<path d="M4 9v6h4l5 4V5L8 9H4zM16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
     reessayer: '<path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v5h5"/>', modifier: '<path d="M4 20h4L19 9l-4-4L4 16v4zM13 7l4 4"/>',
     bulle: '<path d="M4 20l1.4-4A8 8 0 1 1 8.500 19z"/>',
+    reglages: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.5"/><circle cx="8" cy="17" r="2.500"/>', croix: '<path d="M6 6l12 12M18 6L6 18"/>',
+    etoile: '<path d="M12 4l2.400 5 5.600.7-4.100 3.800 1.100 5.500-5-2.800-5 2.800 1.100-5.500L4 9.700 9.600 9z"/>',
+    trombone: '<path d="M20 11l-8.500 8.500a5 5 0 0 1-7-7L13 4a3.300 3.300 0 0 1 4.700 4.700l-8.500 8.500a1.700 1.700 0 0 1-2.400-2.400L14.500 7"/>',
     poubelle: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>', fleche: '<path d="M9 6l6 6-6 6"/>',
     recherche: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>', page: '<path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6"/>',
     commande: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10l3 2.5L7 15M13 15h4"/>',
     compression: '<path d="M12 3v6M9 6.5L12 9l3-2.5M12 21v-6M9 17.5l3-2.5 3 2.5M4 12h16"/>', modele: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>',
   };
   const icone = (n) => `<svg viewBox="0 0 24 24" aria-hidden="true">${TRACES[n] || TRACES.commande}</svg>`;
-  $("menu").innerHTML = icone("menu"); $("plus").innerHTML = icone("plus"); micro.innerHTML = icone("micro");
+  $("menu").innerHTML = icone("menu"); $("plus").innerHTML = icone("trombone"); micro.innerHTML = icone("micro");
   $("support").insertAdjacentHTML("afterbegin", icone("bulle"));
+  $("ouvrir-parametres").insertAdjacentHTML("afterbegin", icone("reglages"));
+  $("ouvrir-offre").insertAdjacentHTML("afterbegin", icone("etoile"));
+  $("fermer-parametres").innerHTML = icone("croix");
 
   function creer(balise, classe, texte) {
     const el = document.createElement(balise);
@@ -240,6 +381,122 @@
     clearTimeout(minuterieAvis);
     if (texte && duree) minuterieAvis = setTimeout(() => { $("avis").hidden = true; }, duree);
   }
+
+  // ---------- réglages ----------
+  const REGLAGES = { modele: "simple", couleur: "rouge", taille: "16", infos: true, nom: "", consignes: "", entree: !matchMedia("(pointer: coarse)").matches, langue: "fr-FR", vitesse: "1" };
+  try { Object.assign(REGLAGES, JSON.parse(localStorage.getItem("reglages"))); } catch (e) { /* stockage bloqué */ }
+  function appliquerReglages() {
+    document.documentElement.dataset.couleur = REGLAGES.couleur;
+    document.documentElement.style.setProperty("--taille", REGLAGES.taille + "px");
+    document.body.classList.toggle("sans-infos", !REGLAGES.infos);
+    document.querySelectorAll(".choix-modele span").forEach((s) => { s.textContent = MODELES[REGLAGES.modele].nom; });
+  }
+  function regler(cle, valeur) {
+    REGLAGES[cle] = valeur; appliquerReglages();
+    try { localStorage.setItem("reglages", JSON.stringify(REGLAGES)); } catch (e) { /* stockage bloqué */ }
+  }
+  const MODELES = {
+    simple: { nom: "Dark Simple", texte: "Rapide. Pour discuter, apprendre et les petites tâches." },
+    codage: { nom: "Dark Ultime Codage", texte: "Pour le code complexe : projets complets et correction de bugs." },
+    promax: { nom: "Dark Pro Max", texte: "Réfléchit plus longtemps et cherche davantage. Plus lent." },
+  };
+  if (!MODELES[REGLAGES.modele]) REGLAGES.modele = "simple";
+  document.querySelectorAll(".choix-modele").forEach((b) => {
+    b.insertAdjacentHTML("beforeend", icone("fleche"));
+    b.addEventListener("click", choisirModele);
+  });
+  appliquerReglages();
+  document.querySelectorAll("[data-reglage]").forEach((el) => {
+    const cle = el.dataset.reglage, coche = el.type === "checkbox";
+    if (coche) el.checked = REGLAGES[cle]; else el.value = REGLAGES[cle];
+    el.addEventListener(coche || el.tagName === "SELECT" ? "change" : "input", () => regler(cle, coche ? el.checked : el.value));
+  });
+
+  // ---------- compte : essais gratuits et accès à vie ----------
+  let moi = { actif: false, role: "essai", restants: 10, essais: 10, id: "", prix: "2 $", whatsapp: "50943528461" };
+  const enEssai = () => moi.actif && moi.role === "essai";
+  function afficherCompte() {
+    const n = moi.restants, s = n > 1 ? "s" : "";
+    $("essais").hidden = $("ouvrir-offre").hidden = $("offre-parametres").hidden = !enEssai();
+    $("essais").innerHTML = (n ? `${n} essai${s} restant${s}` : "Essais terminés") + ` <b>Accès à vie : ${proteger(moi.prix)}</b>`;
+    $("ouvrir-offre").querySelector("span").textContent = "Accès à vie : " + moi.prix;
+    $("formule").textContent = moi.role === "admin" ? "Administrateur" : moi.role === "vie" ? "Accès à vie" : moi.actif ? `Gratuit : ${n} / ${moi.essais} essais` : "Accès libre";
+    document.querySelectorAll("code.id").forEach((c) => { c.textContent = moi.id; });
+    $("admin").hidden = moi.role !== "admin"; $("zone-code").hidden = !moi.actif || moi.role === "admin";
+    $("prix").textContent = moi.prix;
+    $("payer").href = `https://wa.me/${moi.whatsapp}?text=` + encodeURIComponent(`Salut, je veux l'accès à vie à Dark B2K (${moi.prix}). Mon identifiant : ${moi.id}`);
+    if (enEssai() && REGLAGES.modele === "promax") regler("modele", "simple");
+  }
+  async function appeler(chemin, donnees) {
+    const res = await fetch(chemin, donnees && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(donnees) });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof d.detail === "string" ? d.detail : "Le serveur a répondu " + res.status + ".");
+    return d;
+  }
+  async function actualiserCompte() {
+    try { moi = await appeler("/api/moi"); afficherCompte(); } catch (e) { /* on garde le dernier état connu */ }
+  }
+  const fermer = (d) => { if (d.open) d.close(); };
+  function proposerOffre(raison) {
+    fermer($("modeles"));
+    $("raison").textContent = raison || "Messages sans limite d'essais, avec Dark Pro Max.";
+    if (!$("offre").open) $("offre").showModal();
+  }
+  function choisirModele() {
+    const boite = $("modeles").querySelector("div"); boite.textContent = "";
+    $("modeles").querySelector("p").textContent = "Tu peux en changer à tout moment.";
+    for (const [cle, m] of Object.entries(MODELES)) {
+      const b = creer("button", "modele"), t = creer("strong", "", m.nom), bloque = cle === "promax" && enEssai();
+      if (bloque) t.append(creer("span", "", "Accès à vie"));
+      b.setAttribute("aria-pressed", String(cle === REGLAGES.modele));
+      b.append(t, creer("small", "", m.texte));
+      b.addEventListener("click", () => {
+        if (bloque) return proposerOffre("Dark Pro Max est réservé à l'accès à vie.");
+        regler("modele", cle); fermer($("modeles"));
+        if (petitEcran()) lateral.classList.add("ferme");
+      });
+      boite.append(b);
+    }
+    $("modeles").showModal();
+  }
+  function ouvrirParametres() { fermer($("offre")); if (petitEcran()) lateral.classList.add("ferme"); $("parametres").showModal(); $("parametres").querySelector("div").scrollTop = 0; }
+  $("ouvrir-parametres").addEventListener("click", ouvrirParametres);
+  $("fermer-parametres").addEventListener("click", () => fermer($("parametres")));
+  for (const id of ["essais", "ouvrir-offre", "offre-parametres"]) $(id).addEventListener("click", () => proposerOffre());
+  $("plus-tard").addEventListener("click", () => fermer($("offre")));
+  $("jai-code").addEventListener("click", () => { if ($("parametres").open) fermer($("offre")); else ouvrirParametres(); $("code").focus(); });
+  for (const id of ["modeles", "offre"]) $(id).addEventListener("click", (e) => { if (e.target === $(id)) fermer($(id)); }); // toucher à côté ferme
+  function retour(id, texte) { $(id).textContent = texte; $(id).hidden = !texte; }
+  $("form-code").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const code = $("code").value.trim(); if (!code) return;
+    try {
+      moi = await appeler("/api/activer", { code }); $("code").value = ""; afficherCompte();
+      retour("retour-code", moi.role === "admin" ? "Bienvenue, administrateur." : "Accès à vie activé. Merci ! Garde ton code : il marche aussi sur un autre téléphone.");
+    } catch (err) { retour("retour-code", err.message); }
+  });
+  $("form-admin").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const { code } = await appeler("/api/admin/code", { code: $("id-client").value });
+      retour("retour-admin", "Code à envoyer au client : ");
+      const b = boutonIcone("copier", "Copier le code", (x) => copier(code, x)); b.style.verticalAlign = "middle";
+      $("retour-admin").append(creer("code", "id", code), b);
+    } catch (err) { retour("retour-admin", err.message); }
+  });
+  $("exporter").addEventListener("click", () => {
+    const texte = Object.values(conversations).filter((c) => c.messages.length).map((c) =>
+      `===== ${c.title} =====\n\n` + c.messages.map((m) => (m.role === "user" ? "Moi" : "Dark B2K") + " :\n" + (texteDe(m) || "[photo]")).join("\n\n")).join("\n\n\n");
+    if (!texte) return avis("Aucune conversation à télécharger.");
+    telecharger(texte, "conversations-dark-b2k.txt");
+  });
+  $("tout-supprimer").addEventListener("click", async () => {
+    if (!(await confirmer("Supprimer toutes les conversations ?", "Elles seront effacées pour toujours de ce navigateur."))) return;
+    if (direct) { direct.abandon = true; direct.ctrl.abort(); }
+    conversations = {}; nouvelleConversation(); fermer($("parametres"));
+  });
+  const etatReseau = () => { $("etat").textContent = navigator.onLine ? "En ligne" : "Hors ligne"; $("etat").classList.toggle("hors", !navigator.onLine); };
+  addEventListener("online", etatReseau); addEventListener("offline", etatReseau); etatReseau();
 
   // ---------- conversations (stockées dans le navigateur) ----------
   let conversations = {}, courante = null;
@@ -267,9 +524,9 @@
     if (!vide) conversations[courante] = { title: "Nouvelle conversation", messages: [] };
     enregistrer(); afficherListe(); afficherJournal();
   }
-  function confirmer(nom) {
+  function confirmer(titre, detail) {
     const d = $("confirmer");
-    d.querySelector("p").textContent = "« " + nom + " » sera effacée pour toujours.";
+    $("question").textContent = titre; d.querySelector("p").textContent = detail;
     d.returnValue = ""; d.showModal();
     return new Promise((fini) => d.addEventListener("close", () => fini(d.returnValue === "oui"), { once: true }));
   }
@@ -278,6 +535,7 @@
   const petitEcran = () => innerWidth <= 760;
   function afficherListe() {
     const liste = $("liste"); liste.textContent = "";
+    $("nombre").textContent = Object.values(conversations).filter((c) => c.messages.length).length;
     for (const id of Object.keys(conversations).sort().reverse()) {
       const rang = creer("div", "conv" + (id === courante ? " actif" : ""));
       const ouvrir = creer("button", "ouvrir", conversations[id].title);
@@ -286,7 +544,7 @@
         taire(); afficherListe(); afficherJournal();
       });
       const suppr = boutonIcone("poubelle", "Supprimer la conversation", async () => {
-        if (!(await confirmer(conversations[id].title))) return;
+        if (!(await confirmer("Voulez-vous vraiment supprimer la conversation ?", "« " + conversations[id].title + " » sera effacée pour toujours."))) return;
         if (direct && direct.conv === conversations[id]) { direct.abandon = true; direct.ctrl.abort(); }
         delete conversations[id];
         if (id === courante) {
@@ -340,6 +598,11 @@
     bouton.innerHTML = icone("ok") + (bouton.textContent ? "<span>Copié</span>" : "");
     setTimeout(() => { bouton.innerHTML = avant; }, 1500);
   }
+  function telecharger(texte, nom) {
+    const url = URL.createObjectURL(new Blob([texte], { type: "text/plain" })), a = creer("a");
+    a.href = url; a.download = nom; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  }
   const EXT = { javascript: "js", python: "py", typescript: "ts", bash: "sh", shell: "sh", markdown: "md", yaml: "yml", texte: "txt", text: "txt" };
   function blocCode(code, langue, nom, fini) {
     const bloc = creer("div", "code"), tete = creer("header"), boutons = creer("div");
@@ -347,10 +610,8 @@
     boutons.append(
       boutonIcone("copier", "Copier le code", (b) => copier(code, b), "Copier"),
       boutonIcone("telecharger", "Télécharger le fichier", () => {
-        const url = URL.createObjectURL(new Blob([code], { type: "text/plain" })), a = creer("a");
         const l = (langue || "txt").toLowerCase().replace(/[^a-z0-9]/g, "");
-        a.href = url; a.download = nom ? nom.split("/").pop() : "code." + (EXT[l] || l || "txt"); a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        telecharger(code, nom ? nom.split("/").pop() : "code." + (EXT[l] || l || "txt"));
       }));
     const pre = creer("pre"), c = creer("code");
     if (fini) c.innerHTML = colorer(code, langue); else c.textContent = code;
@@ -449,13 +710,13 @@
     // Des phrases courtes : les navigateurs coupent les textes trop longs
     const phrases = propre.split(/\n+|(?<=[^\d\s][.!?])\s+/).flatMap((p) => p.match(/.{1,200}(?:\s|$)|.{1,200}/g) || []).map((p) => p.trim()).filter(Boolean);
     if (!phrases.length) return;
-    const voix = speechSynthesis.getVoices().filter((v) => /^fr/i.test(v.lang));
-    const choisie = voix.find((v) => /enhanced|premium|améliorée|google|natural/i.test(v.name)) || voix.find((v) => v.lang.replace("_", "-") === "fr-FR") || voix[0];
+    const voix = speechSynthesis.getVoices().filter((v) => v.lang.toLowerCase().startsWith(REGLAGES.langue.slice(0, 2)));
+    const choisie = voix.find((v) => /enhanced|premium|améliorée|google|natural/i.test(v.name)) || voix.find((v) => v.lang.replace("_", "-") === REGLAGES.langue) || voix[0];
     const moi = lecture = { bouton, parties: [], commence: false };
     bouton.classList.add("actif"); bouton.innerHTML = icone("stop") + "<span>Arrêter</span>";
     phrases.forEach((p, i) => {
       const u = new SpeechSynthesisUtterance(p);
-      u.lang = "fr-FR"; if (choisie) u.voice = choisie;
+      u.lang = REGLAGES.langue; u.rate = Number(REGLAGES.vitesse); if (choisie) u.voice = choisie;
       u.onstart = () => { moi.commence = true; };
       u.onerror = (e) => { if (lecture === moi && !/cancel|interrupt/.test(e.error)) { taire(); avis("La lecture audio a échoué (" + e.error + ")."); } };
       if (i === phrases.length - 1) u.onend = () => { if (lecture === moi) taire(); };
@@ -557,8 +818,13 @@
     taire(); journal.textContent = "";
     const conv = conversations[courante];
     if (!conv.messages.length) {
-      const a = creer("div"); a.id = "accueil";
-      a.append(creer("h2", "", "On code quoi aujourd'hui ?"), creer("div", "", "Écris, dicte ou envoie une photo."));
+      const a = creer("div"), m = creer("div", "marque"); a.id = "accueil"; m.innerHTML = "DARK <b>B2K</b>";
+      a.append(m, creer("p", "", REGLAGES.nom ? `Salut ${REGLAGES.nom}, on fait quoi aujourd'hui ?` : "On fait quoi aujourd'hui ?"));
+      for (const idee of ["Crée une page web pour ma boutique", "Explique-moi une erreur dans mon code", "Donne-moi 3 idées de projet à lancer"]) {
+        const b = creer("button", "", idee);
+        b.addEventListener("click", () => { champ.value = idee + " : "; ajuster(); champ.focus(); });
+        a.append(b);
+      }
       journal.append(a);
     }
     conv.messages.forEach((m, i) => journal.append(m.role === "user" ? ligneUtilisateur(conv, i) : ligneAssistant(conv, i)));
@@ -615,15 +881,16 @@
     try { verrou = await navigator.wakeLock?.request("screen"); } catch (e) { /* l'écran pourra s'éteindre */ }
     try {
       surveiller();
-      const debut = conv.resume ? conv.resume.jusqua : 0;
-      const messages = conv.messages.slice(debut).map(({ role, content }) => ({ role, content }));
+      const debutMessages = conv.resume ? conv.resume.jusqua : 0;
+      const messages = conv.messages.slice(debutMessages).map(({ role, content }) => ({ role, content }));
       if (conv.resume) messages.unshift({ role: "system", content: conv.resume.texte });
       const res = await fetch("/api/chat/stream", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: ctrl.signal,
-        body: JSON.stringify({ messages, model: $("modele").value }),
+        body: JSON.stringify({ messages, model: REGLAGES.modele, nom: REGLAGES.nom, consignes: REGLAGES.consignes }),
       });
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
+        if (res.status === 402) proposerOffre(d.detail);
         throw Object.assign(new Error(typeof d.detail === "string" ? d.detail : "Le serveur a répondu " + res.status + "."), { clair: true });
       }
       const lecteur = res.body.getReader(), dec = new TextDecoder();
@@ -647,6 +914,7 @@
     clearInterval(horloge); clearTimeout(garde);
     try { verrou?.release(); } catch (e) { /* rien */ }
     direct = null;
+    actualiserCompte();
     if (moi.abandon) return etatEnvoi();
     if (moi.texte.trim()) {
       const etapes = moi.etapes.filter((e) => e.etat !== "en_cours");
@@ -703,18 +971,18 @@
     "not-allowed": "Le micro est bloqué. " + AIDE_IPHONE,
     "service-not-allowed": "La dictée n'est pas activée ici. " + AIDE_IPHONE,
     "audio-capture": "Aucun micro disponible.", "no-speech": "Je n'ai rien entendu. Touche le micro et parle.",
-    "network": "La dictée a besoin d'Internet. Réessaie.", "language-not-supported": "Le français n'est pas disponible pour la dictée sur cet appareil.",
+    "network": "La dictée a besoin d'Internet. Réessaie.", "language-not-supported": "Cette langue n'est pas disponible pour la dictée sur cet appareil.",
   };
   function finDictee(d) {
     if (dictee !== d) return;
-    dictee = null; micro.classList.remove("ecoute"); micro.setAttribute("aria-label", "Dicter"); champ.placeholder = "Écris ton message…";
+    dictee = null; micro.classList.remove("ecoute"); micro.setAttribute("aria-label", "Dicter"); champ.placeholder = "Écris une commande pour Dark B2K…";
   }
   micro.addEventListener("click", () => {
     if (dictee) { const d = dictee; try { d.reco.stop(); } catch (e) { /* déjà arrêtée */ } setTimeout(() => finDictee(d), 1500); return; }
     if (!Reco) return avis("La dictée n'existe pas dans ce navigateur. Utilise le micro de ton clavier, ou ouvre le site dans Safari ou Chrome.", 10000);
     taire();
     const reco = new Reco(), d = dictee = { reco, base: champ.value.trim(), entendu: false };
-    reco.lang = "fr-FR"; reco.interimResults = true;
+    reco.lang = REGLAGES.langue; reco.interimResults = true;
     reco.continuous = !/Android/i.test(navigator.userAgent); // Android répète les mots en mode continu
     reco.onresult = (e) => {
       if (dictee !== d) return;
@@ -733,7 +1001,7 @@
   // ---------- envoi ----------
   const titre = (t) => { t = (t || "Photo").replace(/\s+/g, " ").trim(); return t.length > 40 ? t.slice(0, 40) + "…" : t; };
   function etatEnvoi() {
-    envoyer.innerHTML = icone(direct ? "stop" : "envoyer");
+    envoyer.innerHTML = direct ? icone("stop") + "Arrêter" : icone("envoyer") + "Envoyer";
     envoyer.setAttribute("aria-label", direct ? "Arrêter la réponse" : "Envoyer");
     envoyer.disabled = !direct && (preparation > 0 || (!champ.value.trim() && !photos.length));
   }
@@ -757,7 +1025,7 @@
   champ.addEventListener("input", ajuster);
   champ.addEventListener("keydown", (e) => {
     // Sur téléphone, « Entrée » fait un retour à la ligne
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !matchMedia("(pointer: coarse)").matches) { e.preventDefault(); envoi(); }
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && REGLAGES.entree) { e.preventDefault(); envoi(); }
   });
 
   // ---------- démarrage ----------
@@ -767,9 +1035,6 @@
   addEventListener("pagehide", taire);
   if ("speechSynthesis" in window) speechSynthesis.getVoices(); // précharge la liste des voix
   if (!petitEcran()) lateral.classList.remove("ferme");
-  // Le mode choisi est retenu d'une visite à l'autre
-  try { $("modele").value = localStorage.getItem("mode") || "auto"; } catch (e) { /* stockage bloqué */ }
-  $("modele").addEventListener("change", () => { try { localStorage.setItem("mode", $("modele").value); } catch (e) { /* rien */ } });
   // Quand le clavier s'ouvre, la page se réduit au lieu de glisser
   const vue = window.visualViewport;
   if (vue) {
@@ -784,6 +1049,7 @@
     caler();
   }
   charger();
+  afficherCompte(); actualiserCompte();
   courante = Object.keys(conversations).sort().pop();
   if (courante) { afficherListe(); afficherJournal(); } else nouvelleConversation();
 })();

@@ -8,6 +8,7 @@ Variables d'environnement :
   GROQ_API_KEY              (facultatif, recommandé : réponses beaucoup plus rapides)
   TELEGRAM_BOT_TOKEN        (obligatoire pour la partie Telegram)
   APP_URL                   (inutile sur Render, qui donne déjà l'adresse du service)
+  ADMIN_CODE                (active les 10 essais gratuits et l'accès à vie : voir acces.py)
   MODEL_RAPIDE, MODEL_PRIMARY, MODEL_FALLBACK   (facultatifs : discussion, code, secours)
 """
 
@@ -31,10 +32,11 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, Request, HTTPException, Header, BackgroundTasks
+from fastapi import FastAPI, Request, Response, HTTPException, Header, BackgroundTasks
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
+import acces
 from prompts import (
     SYSTEM_PROMPT,
     PROMPT_RESUME,
@@ -75,6 +77,7 @@ TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}" if TELEGRAM_B
 
 MAX_IMAGES_PER_MESSAGE = 5
 MAX_TOURS_OUTILS = 6         # nombre maximum d'allers-retours avec les outils
+MAX_TOURS_PRO = 10           # pour Dark Pro Max
 MAX_CONTINUATIONS = 4        # si une réponse est coupée par le modèle, on la fait continuer
 SILENCE_MAX = 60             # secondes sans rien recevoir au milieu d'une réponse
 ATTENTE_RAPIDE = 7           # secondes pour commencer à répondre, sinon on change de modèle
@@ -510,7 +513,7 @@ CODE = re.compile(
 
 
 def parle_de_code(messages: list[dict]) -> bool:
-    """Mode Auto : regarde les deux dernières questions pour choisir entre discussion et code."""
+    """Dark Simple : regarde les deux dernières questions pour choisir entre discussion et code."""
     questions = [texte_seul(m.get("content")) for m in messages if m["role"] == "user"]
     return any(CODE.search(q) for q in questions[-2:])
 
@@ -519,6 +522,8 @@ def ordre_modeles(mode: str, photos: int = 0) -> list[str]:
     """Le plus adapté d'abord ; ceux qui viennent de tomber en panne passent à la fin."""
     if photos:
         liste = [*([GROQ_PHOTO] if photos <= GROQ_MAX_PHOTOS else []), *MODELES_PHOTO]
+    elif mode == "promax":  # le modèle spécialisé d'abord, avec toute sa réflexion
+        liste = [MODEL_PRIMARY, GROQ_TEXTE[0], MODEL_FALLBACK, MODEL_RAPIDE]
     elif mode in ("expert", "code"):  # Groq commence ; si le projet est trop long, Particle continue
         liste = [GROQ_TEXTE[0], MODEL_PRIMARY, MODEL_FALLBACK, GROQ_TEXTE[1], MODEL_RAPIDE]
     else:
@@ -534,7 +539,7 @@ def garder_photos_recentes(messages: list[dict]) -> list[dict]:
     return [m if i in questions else {**m, "content": texte_seul(m.get("content"))} for i, m in enumerate(messages)]
 
 
-async def run_agent(messages: list[dict], choix: str = "auto", groq_seul: bool = False):
+async def run_agent(messages: list[dict], choix: str = "simple", groq_seul: bool = False, perso: str = ""):
     """Générateur d'événements SSE :
     etape (début/fin d'une action réelle), reflexion, texte, effacer, compressed, final, error."""
     debut = time.monotonic()
@@ -559,10 +564,12 @@ async def run_agent(messages: list[dict], choix: str = "auto", groq_seul: bool =
 
     date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     messages = garder_photos_recentes(messages)
-    working = [{"role": "system", "content": f"{SYSTEM_PROMPT}\n\nDate du jour : {date}."}, *messages]
+    working = [{"role": "system", "content": f"{SYSTEM_PROMPT}\n\nDate du jour : {date}.{perso}"}, *messages]
 
     photos = nb_photos(messages)
-    mode = "expert" if choix == "code" else "code" if choix != "rapide" and parle_de_code(messages) else "rapide"
+    # Dark Simple passe tout seul en mode code quand la question en parle
+    mode = {"codage": "expert", "promax": "promax"}.get(choix) or ("code" if parle_de_code(messages) else "rapide")
+    max_tours = MAX_TOURS_PRO if mode == "promax" else MAX_TOURS_OUTILS
     code = mode != "rapide" and not photos
     modeles = ordre_modeles(mode, photos)
     if groq_seul:
@@ -590,7 +597,7 @@ async def run_agent(messages: list[dict], choix: str = "auto", groq_seul: bool =
             reponse = acquis      # texte déjà montré à l'utilisateur
             try:
                 while True:
-                    avec_outils = outils and tours < MAX_TOURS_OUTILS and not reponse
+                    avec_outils = outils and tours < max_tours and not reponse
                     envoi = working if avec_outils else sans_outils(working)
                     if reponse:
                         envoi = [*envoi, {"role": "assistant", "content": reponse}, {"role": "user", "content": PROMPT_CONTINUER}]
@@ -873,27 +880,111 @@ async def health():
     return {"status": "ok"}
 
 
+# ==================== COMPTES (essais gratuits, accès à vie, administrateur) ====================
+def ip_de(request: Request) -> str:
+    return request.client.host if request.client else "?"
+
+
+def poser_cookie(response: Response, compte: dict) -> None:
+    compte = {**compte, "n": acces.utilises(compte["id"], compte["n"])}
+    response.set_cookie(acces.COOKIE, acces.creer_cookie(compte), max_age=400 * 86400,
+                        httponly=True, secure=True, samesite="lax")
+
+
+@app.get("/api/moi")
+async def moi(request: Request, response: Response):
+    compte = acces.lire_cookie(request.cookies.get(acces.COOKIE)) or acces.nouveau_compte(ip_de(request))
+    poser_cookie(response, compte)
+    response.headers["Cache-Control"] = "no-store"
+    return acces.resume(compte)
+
+
+class Code(BaseModel):
+    code: str
+
+
+@app.post("/api/activer")
+async def activer(req: Code, request: Request, response: Response):
+    if acces.trop_de_tentatives(ip_de(request)):
+        raise HTTPException(status_code=429, detail="Trop d'essais. Attends une heure avant de recommencer.")
+    compte = acces.lire_cookie(request.cookies.get(acces.COOKIE)) or acces.nouveau_compte(ip_de(request))
+    if acces.est_admin(req.code):
+        compte["role"] = "admin"
+    elif ident := acces.verifier_code(req.code):
+        compte = {"id": ident, "role": "vie", "n": 0}
+    else:
+        raise HTTPException(status_code=400, detail="Ce code n'est pas valable. Vérifie qu'il est complet.")
+    poser_cookie(response, compte)
+    return acces.resume(compte)
+
+
+@app.post("/api/admin/code")
+async def generer_code(req: Code, request: Request):
+    """L'administrateur donne l'identifiant d'un client et reçoit son code à vie."""
+    compte = acces.lire_cookie(request.cookies.get(acces.COOKIE))
+    if not compte or compte["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Réservé à l'administrateur.")
+    ident = acces.nettoyer_id(req.code)
+    if not ident:
+        raise HTTPException(status_code=400, detail="Identifiant incorrect.")
+    return {"code": acces.code_a_vie(ident)}
+
+
 class ChatRequest(BaseModel):
     messages: list[dict]
-    model: str = "auto"
+    model: str = "simple"
+    nom: str = ""
+    consignes: str = ""
+
+
+async def rembourser_si_echec(source, ident: str):
+    """Une réponse qui échoue ne coûte pas d'essai."""
+    async for evenement in source:
+        if evenement.startswith("event: error"):
+            acces.compter(ident, combien=-1)
+        yield evenement
 
 
 @app.post("/api/chat/stream")
-async def chat_stream(req: ChatRequest):
+async def chat_stream(req: ChatRequest, request: Request):
     validate_messages(req.messages)
-    return StreamingResponse(
-        avec_battements(run_agent(req.messages, req.model)),
+    flux_perso = ""
+    if req.nom.strip():
+        flux_perso += f"\nL'utilisateur s'appelle : {req.nom.strip()[:40]}."
+    if req.consignes.strip():
+        flux_perso += f"\nPréférences de l'utilisateur pour tes réponses : {req.consignes.strip()[:600]}"
+    compte, compter = None, False
+    if acces.ACTIF:
+        compte = acces.lire_cookie(request.cookies.get(acces.COOKIE))
+        if not compte:
+            raise HTTPException(status_code=401, detail="Session expirée. Recharge la page, avec les cookies autorisés.")
+        if compte["role"] == "essai":
+            if req.model == "promax":
+                raise HTTPException(status_code=402, detail="Dark Pro Max est réservé à l'accès à vie.")
+            if acces.restants(compte) <= 0:
+                raise HTTPException(status_code=402, detail=f"Tes {acces.ESSAIS} essais gratuits sont terminés.")
+            acces.compter(compte["id"], compte["n"])
+            compter = True
+    source = run_agent(req.messages, req.model, perso=flux_perso)
+    if compter:
+        source = rembourser_si_echec(source, compte["id"])
+    reponse = StreamingResponse(
+        avec_battements(source),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+    if compte:
+        poser_cookie(reponse, compte)
+    return reponse
 
 
 @app.post("/telegram/webhook")
 async def telegram_webhook(request: Request, taches: BackgroundTasks, x_telegram_bot_api_secret_token: str | None = Header(default=None)):
     global messages_recus
     if x_telegram_bot_api_secret_token != SECRET_WEBHOOK:
-        log.warning("Message Telegram refusé : mauvais mot de passe")
-        raise HTTPException(status_code=401, detail="Jeton secret invalide.")
+        # Faux message, ou ancien bot encore relié à cette adresse : on répond « reçu » pour qu'il arrête d'insister
+        log.info("Message Telegram ignoré : il ne vient pas du bot configuré")
+        return {"ok": True}
 
     update = await request.json()
     messages_recus += 1
@@ -918,11 +1009,73 @@ async def telegram_webhook(request: Request, taches: BackgroundTasks, x_telegram
     if not text:
         await tg_api("sendMessage", chat_id=chat_id, text=TELEGRAM_TEXTE_SEUL)
         return {"ok": True}
+    if commande in ("/id", "/code", "/generer"):
+        await commande_compte(chat_id, message, commande, text.partition(" ")[2].strip())
+        return {"ok": True}
 
     # On répond tout de suite à Telegram et on traite ensuite : sinon, si le modèle
     # est lent, Telegram renvoie le même message et le bot répond deux fois.
     taches.add_task(repondre_telegram, chat_id, text)
     return {"ok": True}
+
+
+telegram_roles: "OrderedDict[int, str]" = OrderedDict()
+
+
+def offre_telegram(chat_id: int) -> str:
+    return (f"⭐ Accès à vie : {acces.PRIX}\n"
+            f"1. Écris à l'administrateur : https://wa.me/{acces.WHATSAPP}\n"
+            f"2. Donne-lui ton identifiant : {acces.id_telegram(chat_id)}\n"
+            "3. Envoie ici le code reçu : /code TON-CODE")
+
+
+async def role_telegram(chat_id: int) -> str:
+    """Après un redémarrage, l'accès est relu dans le message épinglé de la discussion."""
+    if chat_id not in telegram_roles:
+        infos = await tg_api("getChat", chat_id=chat_id)
+        if not infos.get("ok"):
+            return "essai"  # Telegram n'a pas répondu : on redemandera la prochaine fois
+        epingle = infos["result"].get("pinned_message") or {}
+        telegram_roles[chat_id] = acces.role_dans_texte(epingle.get("text", ""), chat_id) or "essai"
+        while len(telegram_roles) > MAX_TRACKED_CHATS * 5:
+            telegram_roles.popitem(last=False)
+    return telegram_roles[chat_id]
+
+
+async def commande_compte(chat_id: int, message: dict, commande: str, valeur: str) -> None:
+    async def dire(texte: str) -> dict:
+        return await tg_api("sendMessage", chat_id=chat_id, text=texte)
+
+    if commande == "/id":
+        role = await role_telegram(chat_id)
+        reste = acces.ESSAIS - min(acces.ESSAIS, acces.utilises(acces.id_telegram(chat_id)))
+        etat = {"admin": "👑 Administrateur", "vie": "⭐ Accès à vie"}.get(role, f"Essais restants : {reste}")
+        await dire(f"Identifiant : {acces.id_telegram(chat_id)}\n{etat if acces.ACTIF else 'Accès libre'}")
+    elif commande == "/generer":
+        ident = acces.nettoyer_id(valeur)
+        if await role_telegram(chat_id) != "admin":
+            await dire("Réservé à l'administrateur.")
+        else:
+            await dire(acces.code_a_vie(ident) if ident else "Écris : /generer IDENTIFIANT")
+    else:
+        if not valeur:
+            await dire("Écris : /code TON-CODE")
+            return
+        if acces.trop_de_tentatives(f"tg{chat_id}"):
+            await dire("Trop d'essais. Attends une heure.")
+            return
+        if acces.est_admin(valeur):
+            role, titre, preuve = "admin", "👑 Accès administrateur", acces.preuve_admin(chat_id)
+        elif acces.verifier_code(valeur):
+            role, titre, preuve = "vie", "⭐ Accès à vie activé, merci !", re.sub(r"\s", "", valeur).upper()
+        else:
+            await dire("❌ Ce code n'est pas valable.")
+            return
+        await tg_api("deleteMessage", chat_id=chat_id, message_id=message["message_id"])  # ne laisse pas le code dans la discussion
+        telegram_roles[chat_id] = role
+        envoi = await dire(f"{titre}\nGarde ce message épinglé, il prouve ton accès :\n{preuve}")
+        if envoi.get("ok"):
+            await tg_api("pinChatMessage", chat_id=chat_id, message_id=envoi["result"]["message_id"], disable_notification=True)
 
 
 def historique_court(historique: list[dict], maximum: int = 8000) -> list[dict]:
@@ -942,6 +1095,14 @@ def historique_court(historique: list[dict], maximum: int = 8000) -> list[dict]:
 async def repondre_telegram(chat_id: int, text: str) -> None:
     # Un seul message traité à la fois par discussion, dans l'ordre
     async with telegram_verrous.setdefault(chat_id, asyncio.Lock()):
+        ident = acces.id_telegram(chat_id)
+        en_essai = acces.ACTIF and await role_telegram(chat_id) == "essai"
+        if en_essai:
+            if acces.utilises(ident) >= acces.ESSAIS:
+                await tg_api("sendMessage", chat_id=chat_id,
+                             text=f"Tes {acces.ESSAIS} essais gratuits sont terminés.\n\n{offre_telegram(chat_id)}")
+                return
+            acces.compter(ident)
         _remember(chat_id, "user", text)
         historique = telegram_histories[chat_id]
         envoi = await tg_api("sendMessage", chat_id=chat_id, text="💭 Réflexion…")
@@ -982,6 +1143,8 @@ async def repondre_telegram(chat_id: int, text: str) -> None:
             _remember(chat_id, "assistant", final_text)
             await send_telegram_reply(chat_id, final_text)
         else:
+            if en_essai:
+                acces.compter(ident, combien=-1)
             historique.pop()  # la question n'a pas eu de réponse : on ne la garde pas en mémoire
             await tg_api("sendMessage", chat_id=chat_id, text=f"❌ {final_text}\n\nAttends une minute, puis renvoie ton message.")
 
