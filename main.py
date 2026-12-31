@@ -1024,8 +1024,8 @@ telegram_roles: "OrderedDict[int, str]" = OrderedDict()
 
 def offre_telegram(chat_id: int) -> str:
     return (f"⭐ Accès à vie : {acces.PRIX}\n"
-            f"1. Écris à l'administrateur : https://wa.me/{acces.WHATSAPP}\n"
-            f"2. Donne-lui ton identifiant : {acces.id_telegram(chat_id)}\n"
+            f"1. Envoie l'équivalent de {acces.PRIX} en gourdes par NatCash au {acces.NATCASH_NUMERO}, nom : {acces.NATCASH_NOM}\n"
+            f"2. Envoie la preuve de paiement et ton identifiant {acces.id_telegram(chat_id)} sur WhatsApp : https://wa.me/{acces.WHATSAPP}\n"
             "3. Envoie ici le code reçu : /code TON-CODE")
 
 

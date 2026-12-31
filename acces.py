@@ -20,6 +20,8 @@ from collections import OrderedDict
 ESSAIS = 10
 PRIX = "2 $"
 WHATSAPP = "50943528461"
+NATCASH_NUMERO = "+509 43 52 84 61"
+NATCASH_NOM = "Lucson Poutoute"
 
 ADMIN_CODE = os.environ.get("ADMIN_CODE", "").strip()
 ACTIF = len(ADMIN_CODE) >= 12
@@ -128,7 +130,8 @@ def restants(compte: dict) -> int:
 
 def resume(compte: dict) -> dict:
     return {"actif": ACTIF, "id": compte["id"], "role": compte["role"], "essais": ESSAIS,
-            "restants": restants(compte), "prix": PRIX, "whatsapp": WHATSAPP}
+            "restants": restants(compte), "prix": PRIX, "whatsapp": WHATSAPP,
+            "natcash": {"numero": NATCASH_NUMERO, "nom": NATCASH_NOM}}
 
 
 # ---------- Telegram : la preuve d'accès est gardée dans un message épinglé de la discussion ----------

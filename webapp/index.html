@@ -181,6 +181,9 @@
   .modele small { display: block; font-size: 14px; line-height: 1.45; color: var(--discret); }
   .modele[aria-pressed="true"] { border-color: var(--rouge); background: var(--rouge-sombre); }
   #offre ol { margin: 0 0 16px; padding-left: 22px; font-size: 15px; } #offre li { margin-bottom: 6px; }
+  .natcash { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; padding: 10px 6px 10px 12px; border: 1px solid var(--rouge-trait); border-radius: 10px; background: var(--rouge-sombre); }
+  .natcash button { padding: 8px 10px; }
+  #offre { max-height: calc(100% - 24px); overflow-y: auto; }
   #offre .prix { font: 800 38px/1.1 var(--mono); margin: 4px 0 10px; } #offre .prix small { font: 500 15px/1 -apple-system, sans-serif; color: var(--discret); }
   .colonne { display: grid; gap: 8px; } .colonne .bouton { text-align: center; text-decoration: none; color: #fff; }
   code.id { font: 700 15px var(--mono); color: var(--rouge-clair); user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
@@ -255,12 +258,13 @@
   <p id="raison"></p>
   <div class="prix"><span id="prix"></span> <small>une seule fois</small></div>
   <ol>
-    <li>Écris à l'administrateur sur WhatsApp pour payer.</li>
-    <li>Ton identifiant est déjà dans le message : <code class="id"></code></li>
+    <li>Envoie l'équivalent en gourdes par <strong>NatCash</strong> :
+      <span class="natcash"><span><b id="natcash-numero"></b><br>Nom : <b id="natcash-nom"></b></span></span></li>
+    <li>Envoie la capture du paiement sur WhatsApp. Ton identifiant est déjà dans le message : <code class="id"></code></li>
     <li>Colle ici le code que tu reçois.</li>
   </ol>
   <div class="colonne">
-    <a class="bouton plein" id="payer" target="_blank" rel="noopener noreferrer">Payer sur WhatsApp</a>
+    <a class="bouton plein" id="payer" target="_blank" rel="noopener noreferrer">J'ai payé, envoyer la preuve</a>
     <button class="bouton" id="jai-code">J'ai déjà un code</button>
     <button class="bouton" id="plus-tard">Plus tard</button>
   </div>
@@ -413,7 +417,7 @@
   });
 
   // ---------- compte : essais gratuits et accès à vie ----------
-  let moi = { actif: false, role: "essai", restants: 10, essais: 10, id: "", prix: "2 $", whatsapp: "50943528461" };
+  let moi = { actif: false, role: "essai", restants: 10, essais: 10, id: "", prix: "2 $", whatsapp: "50943528461", natcash: { numero: "+509 43 52 84 61", nom: "Lucson Poutoute" } };
   const enEssai = () => moi.actif && moi.role === "essai";
   function afficherCompte() {
     const n = moi.restants, s = n > 1 ? "s" : "";
@@ -424,7 +428,8 @@
     document.querySelectorAll("code.id").forEach((c) => { c.textContent = moi.id; });
     $("admin").hidden = moi.role !== "admin"; $("zone-code").hidden = !moi.actif || moi.role === "admin";
     $("prix").textContent = moi.prix;
-    $("payer").href = `https://wa.me/${moi.whatsapp}?text=` + encodeURIComponent(`Salut, je veux l'accès à vie à Dark B2K (${moi.prix}). Mon identifiant : ${moi.id}`);
+    $("natcash-numero").textContent = moi.natcash.numero; $("natcash-nom").textContent = moi.natcash.nom;
+    $("payer").href = `https://wa.me/${moi.whatsapp}?text=` + encodeURIComponent(`Salut, j'ai payé l'accès à vie à Dark B2K (${moi.prix}) par NatCash. Mon identifiant : ${moi.id}. Voici la capture du paiement :`);
     if (enEssai() && REGLAGES.modele === "promax") regler("modele", "simple");
   }
   async function appeler(chemin, donnees) {
@@ -463,6 +468,7 @@
   $("ouvrir-parametres").addEventListener("click", ouvrirParametres);
   $("fermer-parametres").addEventListener("click", () => fermer($("parametres")));
   for (const id of ["essais", "ouvrir-offre", "offre-parametres"]) $(id).addEventListener("click", () => proposerOffre());
+  document.querySelector(".natcash").append(boutonIcone("copier", "Copier le numéro", (b) => copier(moi.natcash.numero.replace(/\D/g, "").slice(3), b)));
   $("plus-tard").addEventListener("click", () => fermer($("offre")));
   $("jai-code").addEventListener("click", () => { if ($("parametres").open) fermer($("offre")); else ouvrirParametres(); $("code").focus(); });
   for (const id of ["modeles", "offre"]) $(id).addEventListener("click", (e) => { if (e.target === $(id)) fermer($(id)); }); // toucher à côté ferme
