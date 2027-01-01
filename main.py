@@ -14,7 +14,8 @@ Variables d'environnement :
   CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN   (facultatifs : création d'images, gratuite dans une limite par jour)
   NVIDIA_API_KEY            (facultatif : IA de codage gratuites, pour l'administrateur seulement, car NVIDIA
                              réserve cette offre aux essais et non à un service vendu)
-  MODEL_RAPIDE, MODEL_PRIMARY, MODEL_FALLBACK, MODEL_AGENT   (facultatifs : discussion, code, secours, agent)
+  CONNEXION_...             (facultatif : autres services pour B2K Agent, voir connexions.py)
+  MODEL_GLM, MODEL_PARTICLE (facultatifs : pour choisir une autre version de ces IA)
 """
 
 import os
@@ -44,6 +45,7 @@ from pydantic import BaseModel
 import acces
 import github_agent
 import render_agent
+import connexions
 from prompts import (
     SYSTEM_PROMPT,
     PROMPT_AGENT,
@@ -65,13 +67,10 @@ GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip(" \n\t\"'")
 # Mot de passe entre Telegram et ce serveur, calculé tout seul : aucune variable à régler
 SECRET_WEBHOOK = hashlib.sha256(f"webhook:{TELEGRAM_BOT_TOKEN}".encode()).hexdigest()
-MODEL_RAPIDE = os.environ.get("MODEL_RAPIDE", "nvidia/nemotron-3.5-super-vl:free").strip()
-MODEL_PRIMARY = os.environ.get("MODEL_PRIMARY", "particle-ai/particle-1:free").strip()
-MODEL_FALLBACK = os.environ.get("MODEL_FALLBACK", "z-ai/glm-5.3:free").strip()
-MODEL_AGENT = os.environ.get("MODEL_AGENT", "").strip() or MODEL_PRIMARY
-MODEL_DERNIER_RECOURS = "openrouter/free"  # OpenRouter choisit lui-même un modèle gratuit disponible
-# Modèles chez Groq (préfixe « groq: »), utilisés seulement si GROQ_API_KEY est définie
-GROQ_TEXTE = ("groq:openai/gpt-oss-120b", "groq:openai/gpt-oss-20b")
+# Trois IA principales. Avec des crédits OpenRouter, retirer « :free » les rend plus fiables.
+MODEL_GLM = os.environ.get("MODEL_GLM", "z-ai/glm-5.3:free").strip()                  # la meilleure en code
+MODEL_PARTICLE = os.environ.get("MODEL_PARTICLE", "particle-ai/particle-1:free").strip()
+MODEL_GROQ = "groq:openai/gpt-oss-120b"                                                # la plus rapide
 GROQ_PHOTO = "groq:qwen/qwen3.8-27b"
 GROQ_MAX_PHOTOS = 3
 GROQ_TOKENS_MINUTE = 7600    # la limite gratuite est de 8000 tokens par minute, question comprise
@@ -83,7 +82,7 @@ APP_URL = (os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("APP_URL", ""
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 # NVIDIA retire souvent des modèles (erreur 410) : au démarrage, on garde seulement ceux qui répondent
 MODELES_NVIDIA = ["nvidia:" + m.strip() for m in os.environ.get(
-    "MODELES_NVIDIA", "moonshotai/kimi-k3.1-pro,z-ai/glm-5.3-flash,nvidia/nemotron-3-ultra-550b-a55b").split(",") if m.strip()]
+    "MODELES_NVIDIA", "z-ai/glm-5.3-flash").split(",") if m.strip()]
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 CF_COMPTE = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 CF_CLE = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
@@ -163,7 +162,7 @@ async def tool_creer_image(description: str, ident: str) -> tuple[str, str, str]
     if IMAGE_INTERDITE.search(description):
         raise refus
     demande = [{"role": "system", "content": REGLE_IMAGE}, {"role": "user", "content": f"Description:\n{description}"}]
-    for model in [m for m in (*GROQ_TEXTE, MODEL_RAPIDE) if GROQ_API_KEY or not m.startswith("groq:")]:
+    for model in [m for m in (MODEL_GROQ, MODEL_PARTICLE) if GROQ_API_KEY or not m.startswith("groq:")]:
         try:
             avis = "".join([t async for genre, t in flux_modele(demande, model, None, 15, False) if genre == "texte"])
             break
@@ -285,6 +284,8 @@ def titre_etape(nom: str, args: dict) -> tuple[str, str, str]:
         return github_agent.titre(nom, args)
     if nom in render_agent.NOMS:
         return render_agent.titre(nom, args)
+    if nom in connexions.NOMS:
+        return connexions.titre(nom, args)
     if nom == "creer_image":
         return "page", "Création de l'image", "Image créée"
     if nom == "web_search":
@@ -306,6 +307,8 @@ async def run_tool(nom: str, args: dict, agent: github_agent.Agent | None = None
             return True, *await tool_fetch_url(str(args.get("url", "")))
         if agent and nom in github_agent.NOMS:
             return True, *await agent.executer(nom, args)
+        if agent and nom in connexions.NOMS:
+            return True, *await connexions.executer(nom, args, verifier_adresse_publique)
         if agent and agent.render and nom in render_agent.NOMS:
             return True, *await agent.render.executer(nom, args, valeur)
         return False, f"Outil inconnu : {nom}", "Outil inconnu"
@@ -574,18 +577,15 @@ def ordre_modeles(mode: str, photos: int = 0, choix: str = "v52", admin: bool = 
         liste = [*([GROQ_PHOTO] if photos <= GROQ_MAX_PHOTOS else []), *MODELES_PHOTO]
         if choix == "v3":
             liste = [*MODELES_PHOTO, GROQ_PHOTO]
-    elif mode == "agent":  # Groq en dernier : sa limite gratuite est trop petite pour lire des projets
-        liste = [MODEL_AGENT, MODEL_FALLBACK, MODEL_RAPIDE, GROQ_TEXTE[0]]
-    elif choix == "v3":  # B2K V3 : OpenRouter d'abord, Groq en secours
-        liste = [MODEL_PRIMARY, MODEL_FALLBACK, MODEL_RAPIDE] if mode == "code" else [MODEL_RAPIDE, "nvidia/nemotron-3.5-lightning:free"]
-        liste += GROQ_TEXTE
-    elif mode == "code":  # B2K V5.2 Max : Groq commence ; si le projet est trop long, OpenRouter continue
-        liste = [GROQ_TEXTE[0], MODEL_PRIMARY, MODEL_FALLBACK, GROQ_TEXTE[1], MODEL_RAPIDE]
-    else:
-        liste = [*GROQ_TEXTE, MODEL_RAPIDE, "nvidia/nemotron-3.5-lightning:free"]
-    if admin and NVIDIA_API_KEY and not photos:
-        liste = [*MODELES_NVIDIA, *liste]
-    liste = [m for m in dict.fromkeys((*liste, MODEL_DERNIER_RECOURS)) if GROQ_API_KEY or not m.startswith("groq:")]
+    elif admin and mode != "rapide":  # le meilleur en code d'abord, quel que soit le choix
+        liste = [MODEL_GLM, *(MODELES_NVIDIA if NVIDIA_API_KEY else []), MODEL_PARTICLE, MODEL_GROQ]
+    elif mode == "rapide":  # discuter : Groq répond le plus vite
+        liste = [MODEL_GROQ, MODEL_PARTICLE, MODEL_GLM] if choix == "v3" else [MODEL_GROQ, MODEL_GLM, MODEL_PARTICLE]
+    elif choix == "v3":
+        liste = [MODEL_PARTICLE, MODEL_GROQ, MODEL_GLM]
+    else:  # code dans B2K V5.2 Max
+        liste = [MODEL_GLM, MODEL_PARTICLE, MODEL_GROQ]
+    liste = [m for m in dict.fromkeys(liste) if GROQ_API_KEY or not m.startswith("groq:")]
     maintenant = time.monotonic()
     return sorted(liste, key=lambda m: en_panne.get(m, 0) > maintenant)
 
@@ -598,7 +598,8 @@ def garder_photos_recentes(messages: list[dict]) -> list[dict]:
 
 # ---------- autorisations : B2K Agent attend la réponse de l'administrateur avant d'agir ----------
 LIBRES = {"web_search", "gh_depots", "gh_fichiers", "gh_lire", "rd_services", "rd_deploiements", "rd_logs", "rd_variables"}
-TOUJOURS_POSSIBLE = {"gh_ecrire", "gh_modifier", "gh_tester", "rd_deployer"}  # les autres demandent à chaque fois
+A_AUTORISER = {"fetch_url"} | github_agent.NOMS | render_agent.NOMS | connexions.NOMS
+TOUJOURS_POSSIBLE = {"api_lire", "gh_ecrire", "gh_modifier", "gh_tester", "rd_deployer"}  # les autres demandent à chaque fois
 ATTENTE_PERMISSION = 240
 permissions: dict[str, asyncio.Future] = {}
 
@@ -676,18 +677,15 @@ async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: s
     photos = nb_photos(messages)
     mode = "agent" if agent else "code" if parle_de_code(messages) else "rapide"
     max_tours = MAX_TOURS_AGENT if agent else MAX_TOURS_OUTILS
-    # L'agent ne lit pas de page web : une page piégée pourrait lui donner des ordres
+    # Pour l'agent, lire une page demande aussi l'accord : une adresse piégée pourrait emporter des données
     if agent:
-        schema = [*TOOLS_SCHEMA[:1], *github_agent.OUTILS, *(render_agent.OUTILS if agent.render else [])]
+        schema = [*TOOLS_SCHEMA, *github_agent.OUTILS, *connexions.OUTILS, *(render_agent.OUTILS if agent.render else [])]
     else:
         schema = [*TOOLS_SCHEMA, *([OUTIL_IMAGE] if CF_COMPTE and CF_CLE and ident and not groq_seul else [])]
     code = mode != "rapide" and not photos
     modeles = ordre_modeles(mode, photos, choix, admin)
     if groq_seul:
-        modeles = [m for m in modeles if m.startswith("groq:")] + ([GROQ_PHOTO] if GROQ_API_KEY else [])
-        if not modeles:
-            yield sse("error", {"text": "GROQ_API_KEY manque dans Render > Environment."})
-            return
+        modeles.sort(key=lambda m: not m.startswith("groq:"))  # Telegram : le plus rapide d'abord
     attente = ATTENTE_PHOTO if photos else ATTENTE_CODE if code else ATTENTE_RAPIDE
     echecs: list[tuple[str, int, str]] = []
     tokens = 0
@@ -759,7 +757,7 @@ async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: s
                             compteur += 1
                             yield sse("etape", {"id": compteur, "etat": "en_cours", "icone": icone, "texte": pendant})
                             valeur_secrete, refuse = "", False
-                            if agent and nom not in LIBRES and nom not in autorises and nom in github_agent.NOMS | render_agent.NOMS:
+                            if agent and nom not in LIBRES and nom not in autorises and nom in A_AUTORISER:
                                 cle = secrets.token_urlsafe(16)
                                 permissions[cle] = asyncio.get_running_loop().create_future()
                                 try:
@@ -1043,6 +1041,7 @@ async def verifier_cles() -> None:
             etat_cles[nom] = f"{expliquer(e.code)} ({e.code})"
         except Exception as e:
             etat_cles[nom] = str(e)[:150] or type(e).__name__
+    etat_cles["connexions"] = ", ".join(connexions.SERVICES) or "aucune"
     etat_cles["images"] = "clés présentes" if CF_COMPTE and CF_CLE else "pas de clé"
     log.info("Clés : %s", etat_cles)
 

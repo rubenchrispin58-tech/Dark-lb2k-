@@ -352,7 +352,7 @@
       <a class="lien" href="https://t.me/Darkb2k_bot" target="_blank" rel="noopener noreferrer"><span>Dark B2K sur Telegram</span></a>
       <a class="lien" href="https://wa.me/50943528461" target="_blank" rel="noopener noreferrer"><span>Contacter l'administrateur</span></a>
     </div>
-    <p class="note">Dark B2K, version 5.1. L'IA peut se tromper : vérifie les informations importantes.</p>
+    <p class="note">Dark B2K, version 5.2. L'IA peut se tromper : vérifie les informations importantes.</p>
   </div>
 </dialog>
 
@@ -430,9 +430,9 @@
     try { localStorage.setItem("reglages", JSON.stringify(REGLAGES)); } catch (e) { /* stockage bloqué */ }
   }
   const MODELES = {
-    v52: { nom: "B2K V5.2 Max", texte: "Le plus rapide. Pour le code et tout le reste." },
-    v3: { nom: "B2K V3", texte: "Pour discuter et pour les longs projets. Plus lent." },
-    agent: { nom: "B2K Agent", texte: "Travaille sur ton GitHub : lit, corrige, teste et publie ton code, avec ton accord. Agit aussi sur Render. Pour toi seulement." },
+    v52: { nom: "B2K V5.2 Max", texte: "Le meilleur pour le code et les gros projets." },
+    v3: { nom: "B2K V3", texte: "Pour discuter, apprendre et les scripts simples." },
+    agent: { nom: "B2K Agent", texte: "Travaille sur ton GitHub : lit, corrige, teste et publie ton code, avec ton accord. Agit aussi sur Render et tes services connectés. Pour toi seulement." },
   };
   if (!MODELES[REGLAGES.modele]) REGLAGES.modele = "v52";
   document.querySelectorAll(".choix-modele").forEach((b) => {
