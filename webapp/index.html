@@ -5,6 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#050506">
 <meta name="apple-mobile-web-app-title" content="Dark B2K">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="icon" href="/icon-192.png">
 <title>Dark B2K</title>
 <style>
   :root {
@@ -1153,6 +1159,8 @@
   afficherCompte(); actualiserCompte();
   courante = Object.keys(conversations).sort().pop();
   if (courante) { afficherListe(); afficherJournal(); } else nouvelleConversation();
+  // Installable sur l'écran d'accueil et ouvrable hors ligne
+  if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
 })();
 </script>
 </body>

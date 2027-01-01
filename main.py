@@ -1075,6 +1075,26 @@ async def index():
     return FileResponse("webapp/index.html")
 
 
+# Fichiers qui rendent le site installable sur l'écran d'accueil (application web, PWA).
+# Routes exactes, pour ne pas masquer /api, /health ni /telegram.
+def _servir(chemin: str, type_mime: str, sw: bool = False):
+    async def route():
+        entetes = {"Service-Worker-Allowed": "/"} if sw else None  # le SW contrôle tout le site
+        return FileResponse(chemin, media_type=type_mime, headers=entetes)
+    return route
+
+
+for _url, (_chemin, _mime, _sw) in {
+    "/manifest.webmanifest": ("webapp/manifest.webmanifest", "application/manifest+json", False),
+    "/sw.js": ("webapp/sw.js", "text/javascript", True),
+    "/icon-192.png": ("webapp/icon-192.png", "image/png", False),
+    "/icon-512.png": ("webapp/icon-512.png", "image/png", False),
+    "/apple-touch-icon.png": ("webapp/apple-touch-icon.png", "image/png", False),
+    "/apple-touch-icon-precomposed.png": ("webapp/apple-touch-icon.png", "image/png", False),
+}.items():
+    app.get(_url)(_servir(_chemin, _mime, _sw))
+
+
 @app.api_route("/health", methods=["GET", "HEAD"])  # UptimeRobot utilise HEAD
 async def health():
     return {"status": "ok"}
