@@ -12,7 +12,7 @@ Variables d'environnement :
   GITHUB_TOKEN              (facultatif : active B2K Agent pour l'administrateur, voir github_agent.py)
   RENDER_API_KEY            (facultatif : B2K Agent agit aussi sur Render, voir render_agent.py)
   CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN   (facultatifs : création d'images, gratuite dans une limite par jour)
-  NVIDIA_API_KEY            (facultatif : DeepSeek gratuit, pour l'administrateur seulement, car NVIDIA
+  NVIDIA_API_KEY            (facultatif : IA de codage gratuites, pour l'administrateur seulement, car NVIDIA
                              réserve cette offre aux essais et non à un service vendu)
   MODEL_RAPIDE, MODEL_PRIMARY, MODEL_FALLBACK, MODEL_AGENT   (facultatifs : discussion, code, secours, agent)
 """
@@ -81,7 +81,9 @@ MODELES_PHOTO = ("nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-26b-a4b-it
 APP_URL = (os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("APP_URL", "")).strip().rstrip("/")
 
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
-MODEL_NVIDIA = "nvidia:" + os.environ.get("MODEL_NVIDIA", "deepseek-ai/deepseek-v4.1-flash").strip()
+# NVIDIA retire souvent des modèles (erreur 410) : au démarrage, on garde seulement ceux qui répondent
+MODELES_NVIDIA = ["nvidia:" + m.strip() for m in os.environ.get(
+    "MODELES_NVIDIA", "moonshotai/kimi-k3.1-pro,z-ai/glm-5.3-flash,nvidia/nemotron-3-ultra-550b-a55b").split(",") if m.strip()]
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 CF_COMPTE = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 CF_CLE = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
@@ -582,7 +584,7 @@ def ordre_modeles(mode: str, photos: int = 0, choix: str = "v52", admin: bool = 
     else:
         liste = [*GROQ_TEXTE, MODEL_RAPIDE, "nvidia/nemotron-3.5-lightning:free"]
     if admin and NVIDIA_API_KEY and not photos:
-        liste.insert(0, MODEL_NVIDIA)
+        liste = [*MODELES_NVIDIA, *liste]
     liste = [m for m in dict.fromkeys((*liste, MODEL_DERNIER_RECOURS)) if GROQ_API_KEY or not m.startswith("groq:")]
     maintenant = time.monotonic()
     return sorted(liste, key=lambda m: en_panne.get(m, 0) > maintenant)
@@ -1019,9 +1021,20 @@ async def verifier_cles() -> None:
             await r.fermer()
 
     async def nvidia() -> str:
-        async for _ in flux_modele([{"role": "user", "content": "Réponds : ok"}], MODEL_NVIDIA, None, 30):
-            pass
-        return "ok"
+        bilan, bons = [], []
+        for model in MODELES_NVIDIA:
+            debut = time.monotonic()
+            try:
+                async for _ in flux_modele([{"role": "user", "content": "Réponds : ok"}], model, None, 20):
+                    pass
+                bons.append(model)
+                bilan.append(f"{model[7:]} ok en {time.monotonic() - debut:.1f} s")
+            except ErreurModele as e:
+                bilan.append(f"{model[7:]} erreur {e.code}")
+                if e.code in (401, 403):
+                    break
+        MODELES_NVIDIA[:] = bons
+        return ", ".join(bilan)
 
     for nom, cle, essai in (("github", github_agent.TOKEN, github), ("render", render_agent.CLE, rendu), ("nvidia", NVIDIA_API_KEY, nvidia)):
         try:
