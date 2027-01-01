@@ -8,8 +8,10 @@ Variables d'environnement :
   GROQ_API_KEY              (facultatif, recommandé : réponses beaucoup plus rapides)
   TELEGRAM_BOT_TOKEN        (obligatoire pour la partie Telegram)
   APP_URL                   (inutile sur Render, qui donne déjà l'adresse du service)
-  ADMIN_CODE                (active les 10 essais gratuits et l'accès à vie : voir acces.py)
+  ADMIN_CODE                (active les 10 essais gratuits et les abonnements : voir acces.py)
   GITHUB_TOKEN              (facultatif : active B2K Agent pour l'administrateur, voir github_agent.py)
+  NVIDIA_API_KEY            (facultatif : DeepSeek gratuit, pour l'administrateur seulement, car NVIDIA
+                             réserve cette offre aux essais et non à un service vendu)
   MODEL_RAPIDE, MODEL_PRIMARY, MODEL_FALLBACK, MODEL_AGENT   (facultatifs : discussion, code, secours, agent)
 """
 
@@ -20,12 +22,10 @@ import html
 import json
 import time
 import hashlib
-import shutil
 import socket
 import asyncio
 import ipaddress
 import logging
-import tempfile
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -76,12 +76,15 @@ MODELES_PHOTO = ("nvidia/nemotron-3.5-super-vl:free", "google/gemma-4-26b-a4b-it
                  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
 APP_URL = (os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("APP_URL", "")).strip().rstrip("/")
 
+NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
+MODEL_NVIDIA = "nvidia:" + os.environ.get("MODEL_NVIDIA", "deepseek-ai/deepseek-v4.1-flash").strip()
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 TELEGRAM_API = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}" if TELEGRAM_BOT_TOKEN else None
 
 MAX_IMAGES_PER_MESSAGE = 5
-MAX_TOURS_OUTILS = 6         # nombre maximum d'allers-retours avec les outils
+MAX_TOURS_OUTILS = 3         # nombre maximum d'allers-retours avec les outils
 MAX_TOURS_AGENT = 25         # pour B2K Agent
 MAX_CONTINUATIONS = 4        # si une réponse est coupée par le modèle, on la fait continuer
 SILENCE_MAX = 60             # secondes sans rien recevoir au milieu d'une réponse
@@ -131,10 +134,6 @@ TOOLS_SCHEMA = [
            {"query": {"type": "string", "description": "La requête de recherche"}}),
     _outil("fetch_url", "Lit le contenu texte d'une page web précise.",
            {"url": {"type": "string", "description": "L'URL complète à lire (https://...)"}}),
-    _outil("verify_code", "Vérifie la syntaxe d'un fichier de code, sans l'exécuter.",
-           {"language": {"type": "string", "enum": ["python", "javascript", "json", "bash"]},
-            "filename": {"type": "string", "description": "Nom du fichier, ex. index.js"},
-            "code": {"type": "string", "description": "Le contenu complet du fichier"}}),
 ]
 
 
@@ -230,44 +229,6 @@ async def tool_fetch_url(url: str) -> tuple[str, str]:
     return f"Titre : {titre}\n\n{texte[:12000]}", titre[:80]
 
 
-def commande_verification(langage: str, code: str) -> tuple[list[str], str] | None:
-    """Commande qui contrôle la syntaxe SANS exécuter le code, et extension du fichier."""
-    if langage == "python":
-        return [sys.executable, "-I", "-c", "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read())"], ".py"
-    if langage == "json":
-        return [sys.executable, "-I", "-c", "import json,sys; json.load(open(sys.argv[1], encoding='utf-8'))"], ".json"
-    if langage == "javascript" and shutil.which("node"):
-        module = re.search(r"^\s*(import\s[^(]|export\s)", code, re.M)
-        return [shutil.which("node"), "--check"], ".mjs" if module else ".cjs"
-    if langage == "bash" and shutil.which("bash"):
-        return [shutil.which("bash"), "-n"], ".sh"
-    return None
-
-
-async def tool_verify_code(langage: str, code: str) -> tuple[str, str]:
-    trouve = commande_verification(langage, code)
-    if not trouve:
-        return f"Vérification impossible pour {langage} sur ce serveur. Ne dis pas que le code est vérifié.", "Non disponible"
-    commande, extension = trouve
-    with tempfile.TemporaryDirectory() as dossier:
-        chemin = os.path.join(dossier, "code" + extension)
-        with open(chemin, "w", encoding="utf-8") as f:
-            f.write(code)
-        # Environnement vide : les clés du serveur ne sont jamais transmises
-        proc = await asyncio.create_subprocess_exec(
-            *commande, chemin, cwd=dossier, env={"PATH": os.environ.get("PATH", "")},
-            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
-        try:
-            _, erreurs = await asyncio.wait_for(proc.communicate(), 15)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            return "Vérification trop longue, abandonnée.", "Abandonnée"
-    if proc.returncode == 0:
-        return "Syntaxe valide.", "Syntaxe valide"
-    return "Erreur de syntaxe :\n" + erreurs.decode(errors="replace").replace(dossier, "")[-1500:], "Erreur de syntaxe trouvée"
-
-
 def titre_etape(nom: str, args: dict) -> tuple[str, str, str]:
     """(icône, texte pendant, texte une fois terminé)"""
     if nom in github_agent.NOMS:
@@ -279,9 +240,6 @@ def titre_etape(nom: str, args: dict) -> tuple[str, str, str]:
         u = str(args.get("url", ""))
         u = (urlparse(u).netloc or u)[:80]
         return "page", f"Lecture de la page : {u}", f"Page lue : {u}"
-    if nom == "verify_code":
-        f = str(args.get("filename") or args.get("language", "code"))[:60]
-        return "commande", f"Exécution d'une commande : vérification de {f}", f"Commande exécutée : vérification de {f}"
     return "commande", nom, nom
 
 
@@ -292,8 +250,6 @@ async def run_tool(nom: str, args: dict, agent: github_agent.Agent | None = None
             return True, *await tool_web_search(str(args.get("query", "")))
         if nom == "fetch_url":
             return True, *await tool_fetch_url(str(args.get("url", "")))
-        if nom == "verify_code":
-            return True, *await tool_verify_code(str(args.get("language", "")), str(args.get("code", "")))
         if agent and nom in github_agent.NOMS:
             return True, *await agent.executer(nom, args)
         return False, f"Outil inconnu : {nom}", "Outil inconnu"
@@ -369,10 +325,7 @@ def demande_groq(messages: list[dict], model: str, outils: list[dict] | None, re
     """Prépare la demande pour Groq, qui limite la taille totale (question + réponse) par minute."""
     propres = []
     for m in messages:
-        m = {k: v for k, v in m.items() if k != "reasoning"}
-        if m["role"] == "system":  # vérifier le code l'écrirait deux fois : trop long pour cette limite
-            m["content"] = "\n".join(x for x in texte_seul(m["content"]).split("\n") if "verify_code" not in x)
-        propres.append(m)
+        propres.append({k: v for k, v in m.items() if k != "reasoning"})
     def reste_pour(liste: list[dict]) -> int:
         caracteres = taille(liste) + sum(len(json.dumps(m["tool_calls"])) for m in liste if m.get("tool_calls"))
         return GROQ_TOKENS_MINUTE - caracteres // 3 - 1000 * nb_photos(liste) - (len(json.dumps(outils)) // 4 if outils else 0)
@@ -396,22 +349,27 @@ def demande_groq(messages: list[dict], model: str, outils: list[dict] | None, re
     else:
         payload.update(reasoning_effort="none", reasoning_format="parsed")
     if outils:
-        payload["tools"] = [t for t in outils if t["function"]["name"] != "verify_code"]
+        payload["tools"] = outils
     return payload
 
 
 async def flux_modele(messages: list[dict], model: str, outils: list[dict] | None, attente: float = SILENCE_MAX, reflechir: bool = True):
     """Lit la réponse au fil de l'eau : ("reflexion", texte), ("texte", texte), puis ("fin", infos)."""
-    groq = model.startswith("groq:")
-    cle = GROQ_API_KEY if groq else OPENROUTER_API_KEY
+    groq, nvidia = model.startswith("groq:"), model.startswith("nvidia:")
+    cle = GROQ_API_KEY if groq else NVIDIA_API_KEY if nvidia else OPENROUTER_API_KEY
     if not cle:
         raise ErreurModele(401, "clé absente")
     if groq:
         payload = demande_groq(messages, model.removeprefix("groq:"), outils, reflechir)
+    elif nvidia:
+        payload = {"model": model.removeprefix("nvidia:"), "stream": True, "stream_options": {"include_usage": True}, "max_tokens": 16000,
+                   "messages": [{k: v for k, v in m.items() if k != "reasoning"} for m in messages]}
+        if outils:
+            payload["tools"] = outils
     else:
         payload = {"model": model, "messages": messages, "stream": True, "usage": {"include": True}}
-        if not reflechir:
-            payload["reasoning"] = {"enabled": False}
+        # Réflexion courte : sans cela, certaines IA gratuites réfléchissent plusieurs minutes avant d'écrire
+        payload["reasoning"] = {"effort": "low"} if reflechir else {"enabled": False}
         if outils:
             payload["tools"] = outils
     entetes = {"Authorization": f"Bearer {cle}"}
@@ -421,7 +379,7 @@ async def flux_modele(messages: list[dict], model: str, outils: list[dict] | Non
     res = None
     limite = time.monotonic() + attente  # repoussée à chaque mot reçu
     try:
-        requete = client.build_request("POST", GROQ_URL if groq else OPENROUTER_URL, headers=entetes, json=payload)
+        requete = client.build_request("POST", GROQ_URL if groq else NVIDIA_URL if nvidia else OPENROUTER_URL, headers=entetes, json=payload)
         res = await asyncio.wait_for(client.send(requete, stream=True), attente)
         if res.status_code != 200:
             corps = (await asyncio.wait_for(res.aread(), 10)).decode(errors="replace")
@@ -554,7 +512,7 @@ def parle_de_code(messages: list[dict]) -> bool:
     return any(CODE.search(q) for q in questions[-2:])
 
 
-def ordre_modeles(mode: str, photos: int = 0, choix: str = "v52") -> list[str]:
+def ordre_modeles(mode: str, photos: int = 0, choix: str = "v52", admin: bool = False) -> list[str]:
     """Le plus adapté d'abord ; ceux qui viennent de tomber en panne passent à la fin."""
     if photos:
         liste = [*([GROQ_PHOTO] if photos <= GROQ_MAX_PHOTOS else []), *MODELES_PHOTO]
@@ -569,6 +527,8 @@ def ordre_modeles(mode: str, photos: int = 0, choix: str = "v52") -> list[str]:
         liste = [GROQ_TEXTE[0], MODEL_PRIMARY, MODEL_FALLBACK, GROQ_TEXTE[1], MODEL_RAPIDE]
     else:
         liste = [*GROQ_TEXTE, MODEL_RAPIDE, "nvidia/nemotron-3.5-lightning:free"]
+    if admin and NVIDIA_API_KEY and not photos:
+        liste.insert(0, MODEL_NVIDIA)
     liste = [m for m in dict.fromkeys((*liste, MODEL_DERNIER_RECOURS)) if GROQ_API_KEY or not m.startswith("groq:")]
     maintenant = time.monotonic()
     return sorted(liste, key=lambda m: en_panne.get(m, 0) > maintenant)
@@ -584,31 +544,29 @@ NOMS_CHOIX = {"v3": "B2K V3", "v52": "B2K V5.2 Max", "agent": "B2K Agent"}
 ANCIENS_CHOIX = {"simple": "v3", "codage": "v52", "promax": "v52"}  # pages restées ouvertes avant la mise à jour
 
 
-def consignes_systeme(choix: str, model: str, perso: str) -> dict:
-    """Le modèle réel est indiqué à l'IA : sinon elle invente son nom quand on le lui demande."""
+def consignes_systeme(choix: str, perso: str) -> dict:
     date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    service = "Groq" if model.startswith("groq:") else "OpenRouter"
     return {"role": "system", "content": (
         f"{SYSTEM_PROMPT}{PROMPT_AGENT if choix == 'agent' else ''}\n\n"
-        f"Ton nom : {NOMS_CHOIX[choix]}, de l'application Dark B2K. Modèle d'IA qui écrit cette réponse : "
-        f"{model.removeprefix('groq:')}, servi par {service}. Si on te demande qui tu es ou quel modèle tu utilises, "
-        f"donne exactement ces informations et rien d'autre.\n\nDate du jour : {date}.{perso}")}
+        f"Ton nom : {NOMS_CHOIX[choix]}, l'assistant de l'application Dark B2K. Ne cite aucun nom de modèle ou de fournisseur d'IA "
+        f"à ton sujet. Si on te demande lequel tu utilises, réponds que tu t'appuies sur des technologies d'IA externes et que "
+        f"le détail est confidentiel. Ne dis jamais que tu as été entraîné par B2K, et n'invente rien.\n\nDate du jour : {date}.{perso}")}
 
 
-async def run_agent(messages: list[dict], choix: str = "v52", groq_seul: bool = False, perso: str = ""):
+async def run_agent(messages: list[dict], choix: str = "v52", groq_seul: bool = False, perso: str = "", admin: bool = False):
     """Prépare le mode agent s'il est demandé, et ferme toujours sa connexion."""
     choix = ANCIENS_CHOIX.get(choix, choix)
     choix = choix if choix in NOMS_CHOIX else "v52"
     agent = github_agent.Agent() if choix == "agent" else None
     try:
-        async for evenement in _run_agent(messages, choix, groq_seul, perso, agent):
+        async for evenement in _run_agent(messages, choix, groq_seul, perso, agent, admin):
             yield evenement
     finally:
         if agent:
             await agent.fermer()
 
 
-async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: str, agent: github_agent.Agent | None):
+async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: str, agent: github_agent.Agent | None, admin: bool):
     """Générateur d'événements SSE :
     etape (début/fin d'une action réelle), reflexion, texte, effacer, compressed, final, error."""
     debut = time.monotonic()
@@ -640,7 +598,7 @@ async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: s
     # L'agent ne lit pas de page web : une page piégée pourrait lui donner des ordres
     schema = [*TOOLS_SCHEMA[:1], *github_agent.OUTILS] if agent else TOOLS_SCHEMA
     code = mode != "rapide" and not photos
-    modeles = ordre_modeles(mode, photos, choix)
+    modeles = ordre_modeles(mode, photos, choix, admin)
     if groq_seul:
         modeles = [m for m in modeles if m.startswith("groq:")] + ([GROQ_PHOTO] if GROQ_API_KEY else [])
         if not modeles:
@@ -655,12 +613,12 @@ async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: s
     epuises = set()    # services dont la clé ou la limite du jour ne permet plus rien
 
     for rang, model in enumerate(modeles):
-        service = "groq" if model.startswith("groq:") else "openrouter"
+        service = model.partition(":")[0] if model.startswith(("groq:", "nvidia:")) else "openrouter"
         if service in epuises:
             continue
         outils = True
         reflechir = code
-        working[0] = consignes_systeme(choix, model, perso)
+        working[0] = consignes_systeme(choix, perso)
         # Le dernier de la liste a plus de temps : il n'y a plus personne derrière
         delai = attente if rang + 1 < len(modeles) else SILENCE_MAX
         while True:
@@ -678,8 +636,8 @@ async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: s
                         if genre == "reflexion":
                             yield sse("reflexion", {"texte": valeur})
                         elif genre == "outil":
-                            if valeur == "verify_code":
-                                yield sse("activite", {"texte": "Écriture du code à vérifier"})
+                            if valeur in ("gh_ecrire", "gh_modifier"):
+                                yield sse("activite", {"texte": "Écriture du fichier"})
                         elif genre == "texte":
                             if en_attente is not None:
                                 en_attente += valeur
@@ -732,7 +690,7 @@ async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: s
                     en_panne.pop(model, None)
                     if agent:
                         reponse += await agent.proposer()
-                    yield sse("final", {"text": reponse, "model": fin["modele"], "tokens": tokens or None,
+                    yield sse("final", {"text": reponse, "model": fin["modele"] if admin else "", "tokens": tokens or None,
                                         "seconds": round(time.monotonic() - debut, 1)})
                     return
             except ErreurModele as e:
@@ -765,6 +723,9 @@ async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: s
     if acquis:  # personne n'a pu continuer : on garde au moins ce qui est écrit
         texte = acquis + ("\n```" if acquis.count("```") % 2 else "") + "\n\n*Réponse coupée : écris « continue » pour la suite.*"
         yield sse("final", {"text": texte, "model": "", "tokens": tokens or None, "seconds": round(time.monotonic() - debut, 1)})
+        return
+    if not admin:  # les noms des IA restent privés ; le détail est dans les logs
+        yield sse("error", {"text": "Le service est très demandé en ce moment. Réessaie dans une minute."})
         return
     lignes = [f"- {m.removeprefix('groq:')} : {expliquer(c, d)}" for m, c, d in echecs]
     if "openrouter" in epuises and any("day" in d for _, _, d in echecs):
@@ -991,24 +952,30 @@ async def activer(req: Code, request: Request, response: Response):
     compte = acces.lire_cookie(request.cookies.get(acces.COOKIE)) or acces.nouveau_compte(ip_de(request))
     if acces.est_admin(req.code):
         compte["role"] = "admin"
+    elif abonnement := acces.verifier_abonnement(req.code):
+        compte = {**abonnement, "n": acces.ESSAIS}  # à la fin du mois, il ne reste pas d'essais gratuits
     elif ident := acces.verifier_code(req.code):
         compte = {"id": ident, "role": "vie", "n": 0}
     else:
-        raise HTTPException(status_code=400, detail="Ce code n'est pas valable. Vérifie qu'il est complet.")
+        raise HTTPException(status_code=400, detail="Ce code n'est pas valable. Vérifie qu'il est complet et que l'abonnement n'est pas terminé.")
     poser_cookie(response, compte)
     return acces.resume(compte)
 
 
+class CodeClient(Code):
+    formule: str
+
+
 @app.post("/api/admin/code")
-async def generer_code(req: Code, request: Request):
-    """L'administrateur donne l'identifiant d'un client et reçoit son code à vie."""
+async def generer_code(req: CodeClient, request: Request):
+    """L'administrateur donne l'identifiant d'un client et reçoit son code d'un mois."""
     compte = acces.lire_cookie(request.cookies.get(acces.COOKIE))
     if not compte or compte["role"] != "admin":
         raise HTTPException(status_code=403, detail="Réservé à l'administrateur.")
     ident = acces.nettoyer_id(req.code)
-    if not ident:
-        raise HTTPException(status_code=400, detail="Identifiant incorrect.")
-    return {"code": acces.code_a_vie(ident)}
+    if not ident or req.formule not in acces.FORMULES:
+        raise HTTPException(status_code=400, detail="Identifiant ou formule incorrect.")
+    return {"code": acces.code_abonnement(ident, req.formule)}
 
 
 class ChatRequest(BaseModel):
@@ -1016,6 +983,10 @@ class ChatRequest(BaseModel):
     model: str = "v52"
     nom: str = ""
     consignes: str = ""
+
+
+def acces_v52(choix: str) -> bool:
+    return ANCIENS_CHOIX.get(choix, choix) != "v3"
 
 
 async def rembourser_si_echec(source, ident: str):
@@ -1039,6 +1010,8 @@ async def chat_stream(req: ChatRequest, request: Request):
         compte = acces.lire_cookie(request.cookies.get(acces.COOKIE))
         if not compte:
             raise HTTPException(status_code=401, detail="Session expirée. Recharge la page, avec les cookies autorisés.")
+        if compte["role"] == "v3" and acces_v52(req.model):
+            raise HTTPException(status_code=402, detail="Ton abonnement est B2K V3. Choisis ce modèle, ou passe à B2K V5.2 Max.")
         if compte["role"] == "essai":
             if acces.restants(compte) <= 0:
                 raise HTTPException(status_code=402, detail=f"Tes {acces.ESSAIS} essais gratuits sont terminés.")
@@ -1049,7 +1022,7 @@ async def chat_stream(req: ChatRequest, request: Request):
             raise HTTPException(status_code=403, detail="B2K Agent est réservé à l'administrateur.")
         if not github_agent.TOKEN:
             raise HTTPException(status_code=400, detail="GITHUB_TOKEN manque dans Render > Environment.")
-    source = run_agent(req.messages, req.model, perso=flux_perso)
+    source = run_agent(req.messages, req.model, perso=flux_perso, admin=bool(compte) and compte["role"] == "admin")
     if compter:
         source = rembourser_si_echec(source, compte["id"])
     reponse = StreamingResponse(
@@ -1104,17 +1077,24 @@ async def telegram_webhook(request: Request, taches: BackgroundTasks, x_telegram
 
 
 telegram_roles: "OrderedDict[int, str]" = OrderedDict()
+telegram_roles_jour = 0
 
 
 def offre_telegram(chat_id: int) -> str:
-    return (f"⭐ Accès à vie : {acces.PRIX}\n"
-            f"1. Envoie l'équivalent de {acces.PRIX} en gourdes par NatCash au {acces.NATCASH_NUMERO}, nom : {acces.NATCASH_NOM}\n"
+    prix = "\n".join(f"⭐ {f['nom']} : {f['prix']} par mois" + (f" ({f['htg']})" if f["htg"] else "") for f in acces.FORMULES.values())
+    usdt = f"\nou en USDT, réseau {acces.USDT_RESEAU} : {acces.USDT_ADRESSE}" if acces.USDT_ADRESSE and acces.USDT_RESEAU else ""
+    return (f"{prix}\n\n"
+            f"1. Paie par NatCash au {acces.NATCASH_NUMERO}, nom : {acces.NATCASH_NOM}{usdt}\n"
             f"2. Envoie la preuve de paiement et ton identifiant {acces.id_telegram(chat_id)} sur WhatsApp : https://wa.me/{acces.WHATSAPP}\n"
             "3. Envoie ici le code reçu : /code TON-CODE")
 
 
 async def role_telegram(chat_id: int) -> str:
     """Après un redémarrage, l'accès est relu dans le message épinglé de la discussion."""
+    global telegram_roles_jour
+    if telegram_roles_jour != acces.aujourdhui():  # un abonnement peut se terminer aujourd'hui
+        telegram_roles.clear()
+        telegram_roles_jour = acces.aujourdhui()
     if chat_id not in telegram_roles:
         infos = await tg_api("getChat", chat_id=chat_id)
         if not infos.get("ok"):
@@ -1133,14 +1113,15 @@ async def commande_compte(chat_id: int, message: dict, commande: str, valeur: st
     if commande == "/id":
         role = await role_telegram(chat_id)
         reste = acces.ESSAIS - min(acces.ESSAIS, acces.utilises(acces.id_telegram(chat_id)))
-        etat = {"admin": "👑 Administrateur", "vie": "⭐ Accès à vie"}.get(role, f"Essais restants : {reste}")
+        etat = {"admin": "👑 Administrateur", "vie": "⭐ Accès à vie", "v3": "⭐ Abonné B2K V3", "v52": "⭐ Abonné B2K V5.2 Max"}.get(role, f"Essais restants : {reste}")
         await dire(f"Identifiant : {acces.id_telegram(chat_id)}\n{etat if acces.ACTIF else 'Accès libre'}")
     elif commande == "/generer":
-        ident = acces.nettoyer_id(valeur)
+        ident, _, formule = valeur.partition(" ")
+        ident, formule = acces.nettoyer_id(ident), formule.strip().lower()
         if await role_telegram(chat_id) != "admin":
             await dire("Réservé à l'administrateur.")
         else:
-            await dire(acces.code_a_vie(ident) if ident else "Écris : /generer IDENTIFIANT")
+            await dire(acces.code_abonnement(ident, formule) if ident and formule in acces.FORMULES else "Écris : /generer IDENTIFIANT v3, ou /generer IDENTIFIANT v52")
     else:
         if not valeur:
             await dire("Écris : /code TON-CODE")
@@ -1150,6 +1131,8 @@ async def commande_compte(chat_id: int, message: dict, commande: str, valeur: st
             return
         if acces.est_admin(valeur):
             role, titre, preuve = "admin", "👑 Accès administrateur", acces.preuve_admin(chat_id)
+        elif abonnement := acces.verifier_abonnement(valeur):
+            role, titre, preuve = abonnement["role"], "⭐ Abonnement activé, merci !", re.sub(r"\s", "", valeur).upper()
         elif acces.verifier_code(valeur):
             role, titre, preuve = "vie", "⭐ Accès à vie activé, merci !", re.sub(r"\s", "", valeur).upper()
         else:

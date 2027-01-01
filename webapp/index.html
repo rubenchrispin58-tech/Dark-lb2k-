@@ -184,7 +184,8 @@
   .natcash { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; padding: 10px 6px 10px 12px; border: 1px solid var(--rouge-trait); border-radius: 10px; background: var(--rouge-sombre); }
   .natcash button { padding: 8px 10px; }
   #offre { max-height: calc(100% - 24px); overflow-y: auto; }
-  #offre .prix { font: 800 38px/1.1 var(--mono); margin: 4px 0 10px; } #offre .prix small { font: 500 15px/1 -apple-system, sans-serif; color: var(--discret); }
+  #formules { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 12px; } #formules .modele { margin: 0; } #formules b { display: block; font: 800 24px/1.3 var(--mono); }
+  #usdt-adresse { overflow-wrap: anywhere; } #bloc-usdt { display: block; margin-top: 8px; } #bloc-usdt[hidden] { display: none; } #formule-client { margin-top: 8px; }
   .colonne { display: grid; gap: 8px; } .colonne .bouton { text-align: center; text-decoration: none; color: #fff; }
   code.id { font: 700 15px var(--mono); color: var(--rouge-clair); user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
 
@@ -254,12 +255,14 @@
 <dialog id="modeles" aria-label="Choisir un modèle"><h2>Choisis ton modèle</h2><p></p><div></div></dialog>
 
 <dialog id="offre" aria-labelledby="titre-offre">
-  <h2 id="titre-offre">Accès à vie</h2>
+  <h2 id="titre-offre">Abonnement</h2>
   <p id="raison"></p>
-  <div class="prix"><span id="prix"></span> <small>une seule fois</small></div>
+  <div id="formules" role="group" aria-label="Formule"></div>
   <ol>
-    <li>Envoie l'équivalent en gourdes par <strong>NatCash</strong> :
-      <span class="natcash"><span><b id="natcash-numero"></b><br>Nom : <b id="natcash-nom"></b></span></span></li>
+    <li>Envoie <strong id="montant"></strong> par <strong>NatCash</strong> :
+      <span class="natcash"><span><b id="natcash-numero"></b><br>Nom : <b id="natcash-nom"></b></span></span>
+      <span id="bloc-usdt" hidden>ou <strong id="montant-usdt"></strong> par <strong>USDT</strong>, réseau <strong id="usdt-reseau"></strong> seulement :
+      <span class="natcash"><span><b id="usdt-adresse"></b></span></span></span></li>
     <li>Envoie la capture du paiement sur WhatsApp. Ton identifiant est déjà dans le message : <code class="id"></code></li>
     <li>Colle ici le code que tu reçois.</li>
   </ol>
@@ -283,7 +286,7 @@
     <div class="groupe">
       <div><span>Formule</span><strong id="formule"></strong></div>
       <div><span>Identifiant</span><code class="id"></code></div>
-      <button id="offre-parametres"><span>Obtenir l'accès à vie</span></button>
+      <button id="offre-parametres"><span>S'abonner</span></button>
       <div class="haut" id="zone-code"><span>Activer un code</span>
         <form class="avec-bouton" id="form-code"><input class="champ" id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Code d'accès"><button class="bouton plein">Activer</button></form>
       </div>
@@ -294,6 +297,7 @@
       <h3>Administrateur</h3>
       <div class="groupe"><div class="haut"><span>Créer un code pour un client</span>
         <form class="avec-bouton" id="form-admin"><input class="champ" id="id-client" placeholder="Son identifiant" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Identifiant du client"><button class="bouton plein">Créer</button></form>
+        <select id="formule-client" aria-label="Formule du client"><option value="v3">B2K V3, 1 mois</option><option value="v52">B2K V5.2 Max, 1 mois</option></select>
       </div></div>
       <p class="note" id="retour-admin" role="status" hidden></p>
     </div>
@@ -302,7 +306,7 @@
     <div class="groupe">
       <label><span>Couleur</span><select data-reglage="couleur"><option value="rouge">Rouge</option><option value="violet">Violet</option><option value="bleu">Bleu</option><option value="vert">Vert</option></select></label>
       <label><span>Taille du texte</span><select data-reglage="taille"><option value="15">Petite</option><option value="16">Normale</option><option value="18">Grande</option><option value="20">Très grande</option></select></label>
-      <label><span>Montrer l'IA utilisée</span><input type="checkbox" data-reglage="infos"></label>
+      <label id="option-infos" hidden><span>Montrer l'IA utilisée</span><input type="checkbox" data-reglage="infos"></label>
     </div>
 
     <h3>Réponses</h3>
@@ -326,14 +330,14 @@
       <button id="exporter"><span>Télécharger mes conversations</span></button>
       <button id="tout-supprimer" class="danger"><span>Supprimer toutes les conversations</span></button>
     </div>
-    <p class="note">Tes conversations sont gardées seulement dans ce navigateur. Pour répondre, tes messages et photos sont envoyés à des services d'IA (Groq, OpenRouter et leurs partenaires), qui peuvent les enregistrer. N'écris pas de mot de passe ni d'information privée.</p>
+    <p class="note">Tes conversations sont gardées seulement dans ce navigateur. Pour répondre, tes messages et photos sont envoyés à des services d'IA externes, qui peuvent les enregistrer. N'écris pas de mot de passe ni d'information privée.</p>
 
     <h3>Aide</h3>
     <div class="groupe">
       <a class="lien" href="https://t.me/Darkb2k_bot" target="_blank" rel="noopener noreferrer"><span>Dark B2K sur Telegram</span></a>
       <a class="lien" href="https://wa.me/50943528461" target="_blank" rel="noopener noreferrer"><span>Contacter l'administrateur</span></a>
     </div>
-    <p class="note">Dark B2K, version 4.0. L'IA peut se tromper : vérifie les informations importantes.</p>
+    <p class="note">Dark B2K, version 5.0. L'IA peut se tromper : vérifie les informations importantes.</p>
   </div>
 </dialog>
 
@@ -390,13 +394,16 @@
   }
 
   // ---------- réglages ----------
-  const REGLAGES = { modele: "v52", couleur: "rouge", taille: "16", infos: true, nom: "", consignes: "", entree: !matchMedia("(pointer: coarse)").matches, langue: "fr-FR", vitesse: "1.35", timbre: "1.15", voix: "", version: 1 };
+  const REGLAGES = { modele: "v52", couleur: "rouge", taille: "16", infos: false, nom: "", consignes: "", entree: !matchMedia("(pointer: coarse)").matches, langue: "fr-FR", vitesse: "1.35", timbre: "1.15", voix: "", version: 1 };
   try {
     const anciens = JSON.parse(localStorage.getItem("reglages"));
-    if (anciens && anciens.version !== 4) { delete anciens.vitesse; anciens.modele = anciens.modele === "simple" ? "v3" : "v52"; }
+    if (anciens && anciens.version !== 5) {
+      delete anciens.infos;
+      if (anciens.version !== 4) { delete anciens.vitesse; anciens.modele = anciens.modele === "simple" ? "v3" : "v52"; }
+    }
     Object.assign(REGLAGES, anciens);
   } catch (e) { /* stockage bloqué */ }
-  REGLAGES.version = 4;
+  REGLAGES.version = 5;
   function appliquerReglages() {
     document.documentElement.dataset.couleur = REGLAGES.couleur;
     document.documentElement.style.setProperty("--taille", REGLAGES.taille + "px");
@@ -408,8 +415,8 @@
     try { localStorage.setItem("reglages", JSON.stringify(REGLAGES)); } catch (e) { /* stockage bloqué */ }
   }
   const MODELES = {
-    v52: { nom: "B2K V5.2 Max", texte: "Le plus rapide, avec Groq. Pour le code et tout le reste." },
-    v3: { nom: "B2K V3", texte: "Avec OpenRouter. Pour discuter et pour les longs projets. Plus lent." },
+    v52: { nom: "B2K V5.2 Max", texte: "Le plus rapide. Pour le code et tout le reste." },
+    v3: { nom: "B2K V3", texte: "Pour discuter et pour les longs projets. Plus lent." },
     agent: { nom: "B2K Agent", texte: "Travaille sur ton GitHub : lit, corrige, crée des dépôts et teste le code. Pour toi seulement." },
   };
   if (!MODELES[REGLAGES.modele]) REGLAGES.modele = "v52";
@@ -424,20 +431,20 @@
     el.addEventListener(coche || el.tagName === "SELECT" ? "change" : "input", () => regler(cle, coche ? el.checked : el.value));
   });
 
-  // ---------- compte : essais gratuits et accès à vie ----------
-  let moi = { actif: false, role: "essai", restants: 10, essais: 10, id: "", prix: "2 $", whatsapp: "50943528461", natcash: { numero: "+509 43 52 84 61", nom: "Lucson Poutoute" } };
+  // ---------- compte : essais gratuits et abonnements ----------
+  let moi = { actif: false, role: "essai", restants: 10, essais: 10, id: "", formules: {}, usdt: null, whatsapp: "50943528461", natcash: { numero: "+509 43 52 84 61", nom: "Lucson Poutoute" } };
   const enEssai = () => moi.actif && moi.role === "essai";
   function afficherCompte() {
     const n = moi.restants, s = n > 1 ? "s" : "";
     $("essais").hidden = $("ouvrir-offre").hidden = $("offre-parametres").hidden = !enEssai();
-    $("essais").innerHTML = (n ? `${n} essai${s} restant${s}` : "Essais terminés") + ` <b>Accès à vie : ${proteger(moi.prix)}</b>`;
-    $("ouvrir-offre").querySelector("span").textContent = "Accès à vie : " + moi.prix;
-    $("formule").textContent = moi.role === "admin" ? "Administrateur" : moi.role === "vie" ? "Accès à vie" : moi.actif ? `Gratuit : ${n} / ${moi.essais} essais` : "Accès libre";
+    $("essais").innerHTML = (n ? `${n} essai${s} restant${s}` : "Essais terminés") + ` <b>S'abonner</b>`;
+    $("ouvrir-offre").querySelector("span").textContent = "S'abonner";
+    $("formule").textContent = moi.role === "admin" ? "Administrateur" : moi.role === "vie" ? "Accès à vie" : moi.formules[moi.role] ? `${moi.formules[moi.role].nom}, encore ${moi.jours} jour${moi.jours > 1 ? "s" : ""}` : moi.actif ? `Gratuit : ${n} / ${moi.essais} essais` : "Accès libre";
     document.querySelectorAll("code.id").forEach((c) => { c.textContent = moi.id; });
     $("admin").hidden = moi.role !== "admin"; $("zone-code").hidden = !moi.actif || moi.role === "admin";
-    $("prix").textContent = moi.prix;
+    $("option-infos").hidden = moi.role !== "admin"; $("offre-parametres").hidden = !enEssai() && moi.role !== "v3";
     $("natcash-numero").textContent = moi.natcash.numero; $("natcash-nom").textContent = moi.natcash.nom;
-    $("payer").href = `https://wa.me/${moi.whatsapp}?text=` + encodeURIComponent(`Salut, j'ai payé l'accès à vie à Dark B2K (${moi.prix}) par NatCash. Mon identifiant : ${moi.id}. Voici la capture du paiement :`);
+    if (moi.role === "v3" && REGLAGES.modele !== "v3") regler("modele", "v3");
     if (moi.id && moi.role !== "admin" && REGLAGES.modele === "agent") regler("modele", "v52");
   }
   async function appeler(chemin, donnees) {
@@ -449,10 +456,26 @@
   async function actualiserCompte() {
     try { moi = await appeler("/api/moi"); afficherCompte(); } catch (e) { /* on garde le dernier état connu */ }
   }
+  let formule = "v52";
+  function afficherFormules() {
+    const details = { v3: "B2K V3 seulement", v52: "B2K V5.2 Max et B2K V3" };
+    $("formules").replaceChildren(...Object.entries(moi.formules).map(([cle, f]) => {
+      const b = creer("button", "modele");
+      b.append(creer("strong", "", f.nom), creer("b", "", f.prix), creer("small", "", "par mois. " + details[cle]));
+      b.setAttribute("aria-pressed", String(cle === formule));
+      b.addEventListener("click", () => { formule = cle; afficherFormules(); });
+      return b;
+    }));
+    const f = moi.formules[formule]; if (!f) return;
+    $("montant").textContent = f.htg || `l'équivalent de ${f.prix} en gourdes (demande le montant sur WhatsApp)`;
+    $("bloc-usdt").hidden = !moi.usdt;
+    if (moi.usdt) { $("montant-usdt").textContent = f.prix; $("usdt-reseau").textContent = moi.usdt.reseau; $("usdt-adresse").textContent = moi.usdt.adresse; }
+    $("payer").href = `https://wa.me/${moi.whatsapp}?text=` + encodeURIComponent(`Salut, j'ai payé un mois de ${f.nom} (${f.prix}). Mon identifiant : ${moi.id}. Voici la capture du paiement :`);
+  }
   const fermer = (d) => { if (d.open) d.close(); };
   function proposerOffre(raison) {
     fermer($("modeles"));
-    $("raison").textContent = raison || "Messages sans limite d'essais, avec B2K V5.2 Max et B2K V3.";
+    $("raison").textContent = raison || "Continue sans limite d'essais, pour un mois."; afficherFormules();
     if (!$("offre").open) $("offre").showModal();
   }
   function choisirModele() {
@@ -478,6 +501,7 @@
   $("fermer-parametres").addEventListener("click", () => fermer($("parametres")));
   $("parametres").addEventListener("close", () => taire());
   for (const id of ["essais", "ouvrir-offre", "offre-parametres"]) $(id).addEventListener("click", () => proposerOffre());
+  $("usdt-adresse").parentElement.after(boutonIcone("copier", "Copier l'adresse USDT", (b) => copier(moi.usdt.adresse, b)));
   document.querySelector(".natcash").append(boutonIcone("copier", "Copier le numéro", (b) => copier(moi.natcash.numero.replace(/\D/g, "").slice(3), b)));
   $("plus-tard").addEventListener("click", () => fermer($("offre")));
   $("jai-code").addEventListener("click", () => { if ($("parametres").open) fermer($("offre")); else ouvrirParametres(); $("code").focus(); });
@@ -488,13 +512,13 @@
     const code = $("code").value.trim(); if (!code) return;
     try {
       moi = await appeler("/api/activer", { code }); $("code").value = ""; afficherCompte();
-      retour("retour-code", moi.role === "admin" ? "Bienvenue, administrateur." : "Accès à vie activé. Merci ! Garde ton code : il marche aussi sur un autre téléphone.");
+      retour("retour-code", moi.role === "admin" ? "Bienvenue, administrateur." : "Abonnement activé. Merci ! Garde ton code : il marche aussi sur un autre téléphone.");
     } catch (err) { retour("retour-code", err.message); }
   });
   $("form-admin").addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
-      const { code } = await appeler("/api/admin/code", { code: $("id-client").value });
+      const { code } = await appeler("/api/admin/code", { code: $("id-client").value, formule: $("formule-client").value });
       retour("retour-admin", "Code à envoyer au client : ");
       const b = boutonIcone("copier", "Copier le code", (x) => copier(code, x)); b.style.verticalAlign = "middle";
       $("retour-admin").append(creer("code", "id", code), b);
@@ -799,6 +823,7 @@
     if (direct) return avis("Une réponse est déjà en cours.");
     couper(conv, i); delete conv.messages[i - 1].erreur; lancer(conv);
   }
+  const duree = (s) => { s = Math.round(s); return s < 60 ? s + " s" : Math.floor(s / 60) + " min" + (s % 60 ? " " + (s % 60) + " s" : ""); };
   function blocEtapes(r, enCours) {
     if (!enCours && !r.etapes.length && !r.reflexion) return null;
     const d = creer("details", "etapes" + (enCours ? " encours" : "")), s = creer("summary"), corps = creer("div", "corps");
@@ -806,8 +831,8 @@
     s.innerHTML = (enCours ? '<span class="tourne"></span>' : "") + '<span class="libelle"></span>' + icone("fleche").replace("<svg", '<svg class="fleche"');
     const actif = r.etapes.findLast((e) => e.etat === "en_cours");
     s.querySelector(".libelle").textContent = enCours
-      ? (actif ? actif.texte : r.activite || (r.texte ? "Rédaction de la réponse" : "Réflexion")) + " · " + Math.round((Date.now() - r.debut) / 1000) + " s"
-      : nb ? `${nb} étape${nb > 1 ? "s" : ""} effectuée${nb > 1 ? "s" : ""}` : "Réflexion terminée";
+      ? (actif ? actif.texte : r.activite || (r.texte ? "Rédaction de la réponse" : "Réflexion")) + " · " + duree((Date.now() - r.debut) / 1000)
+      : (nb ? `${nb} étape${nb > 1 ? "s" : ""} effectuée${nb > 1 ? "s" : ""}` : "Réflexion terminée") + (r.secondes ? " · " + duree(r.secondes) : "");
     d.append(s, corps);
     if (r.reflexion) corps.append(creer("div", "pensee", r.reflexion));
     for (const e of r.etapes) {
@@ -831,7 +856,7 @@
   }
   function ligneAssistant(conv, i) {
     const m = conv.messages[i], ligne = creer("div", "ligne assistant");
-    const etapes = blocEtapes({ etapes: m.etapes || [], reflexion: m.reflexion || "" }, false);
+    const etapes = blocEtapes({ etapes: m.etapes || [], reflexion: m.reflexion || "", secondes: m.meta && m.meta.seconds }, false);
     if (etapes) ligne.append(etapes);
     const rendu = creer("div", "rendu"); rendu.append(mettreEnForme(texteDe(m), true));
     const a = creer("div", "actions");
@@ -840,7 +865,7 @@
       boutonIcone("copier", "Copier la réponse", (b) => copier(texteDe(m), b)));
     if (i > 0 && conv.messages[i - 1].role === "user") a.append(boutonIcone("reessayer", "Réessayer la réponse", () => reessayer(conv, i)));
     ligne.append(rendu, a);
-    if (m.meta && m.meta.model) ligne.append(creer("div", "infos", [m.meta.model, m.meta.tokens && m.meta.tokens + " tokens", m.meta.seconds + " s"].filter(Boolean).join(" · ")));
+    if (m.meta && m.meta.model) ligne.append(creer("div", "infos", [m.meta.model, m.meta.tokens && m.meta.tokens + " tokens", duree(m.meta.seconds)].filter(Boolean).join(" · ")));
     if (m.erreur && i === conv.messages.length - 1) ligne.append(boutonsPanne(conv, i, m.erreur));
     return ligne;
   }
