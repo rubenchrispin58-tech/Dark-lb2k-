@@ -184,6 +184,9 @@
   .natcash { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; padding: 10px 6px 10px 12px; border: 1px solid var(--rouge-trait); border-radius: 10px; background: var(--rouge-sombre); }
   .natcash button { padding: 8px 10px; }
   #offre { max-height: calc(100% - 24px); overflow-y: auto; }
+  #apercu-permission { max-height: 38vh; overflow: auto; margin: 0 0 14px; padding: 12px; border-radius: 10px; background: var(--panneau-2); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+  #valeur-permission { width: 100%; margin-bottom: 14px; }
+  .image-creee { margin: 4px 0 12px; } .image-creee img { display: block; max-width: 100%; border-radius: 14px; }
   #formules { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 12px; } #formules .modele { margin: 0; } #formules b { display: block; font: 800 24px/1.3 var(--mono); }
   #usdt-adresse { overflow-wrap: anywhere; } #bloc-usdt { display: block; margin-top: 8px; } #bloc-usdt[hidden] { display: none; } #formule-client { margin-top: 8px; }
   .colonne { display: grid; gap: 8px; } .colonne .bouton { text-align: center; text-decoration: none; color: #fff; }
@@ -273,6 +276,18 @@
   </div>
 </dialog>
 
+<dialog id="permission" aria-labelledby="titre-permission">
+  <h2 id="titre-permission">B2K Agent demande ton accord</h2>
+  <p></p>
+  <pre id="apercu-permission"></pre>
+  <input class="champ" id="valeur-permission" type="password" autocomplete="off" placeholder="Valeur de la variable" aria-label="Valeur de la variable" hidden>
+  <div class="colonne">
+    <button class="bouton plein" data-choix="une_fois">Autoriser cette fois</button>
+    <button class="bouton" data-choix="toujours">Toujours dans cette discussion</button>
+    <button class="bouton" data-choix="refuser">Refuser</button>
+  </div>
+</dialog>
+
 <dialog id="confirmer" aria-labelledby="question">
   <h2 id="question"></h2>
   <p></p>
@@ -337,7 +352,7 @@
       <a class="lien" href="https://t.me/Darkb2k_bot" target="_blank" rel="noopener noreferrer"><span>Dark B2K sur Telegram</span></a>
       <a class="lien" href="https://wa.me/50943528461" target="_blank" rel="noopener noreferrer"><span>Contacter l'administrateur</span></a>
     </div>
-    <p class="note">Dark B2K, version 5.0. L'IA peut se tromper : vérifie les informations importantes.</p>
+    <p class="note">Dark B2K, version 5.1. L'IA peut se tromper : vérifie les informations importantes.</p>
   </div>
 </dialog>
 
@@ -417,7 +432,7 @@
   const MODELES = {
     v52: { nom: "B2K V5.2 Max", texte: "Le plus rapide. Pour le code et tout le reste." },
     v3: { nom: "B2K V3", texte: "Pour discuter et pour les longs projets. Plus lent." },
-    agent: { nom: "B2K Agent", texte: "Travaille sur ton GitHub : lit, corrige, crée des dépôts et teste le code. Pour toi seulement." },
+    agent: { nom: "B2K Agent", texte: "Travaille sur ton GitHub : lit, corrige, teste et publie ton code, avec ton accord. Agit aussi sur Render. Pour toi seulement." },
   };
   if (!MODELES[REGLAGES.modele]) REGLAGES.modele = "v52";
   document.querySelectorAll(".choix-modele").forEach((b) => {
@@ -824,6 +839,34 @@
     couper(conv, i); delete conv.messages[i - 1].erreur; lancer(conv);
   }
   const duree = (s) => { s = Math.round(s); return s < 60 ? s + " s" : Math.floor(s / 60) + " min" + (s % 60 ? " " + (s % 60) + " s" : ""); };
+  // ---------- autorisations de B2K Agent ----------
+  let demande = null;
+  function demanderPermission(d) {
+    demande = { ...d, conv: direct.conv }; const boite = $("permission");
+    boite.querySelector("p").textContent = d.titre; $("apercu-permission").textContent = d.apercu; $("apercu-permission").hidden = !d.apercu;
+    $("valeur-permission").value = ""; $("valeur-permission").hidden = !d.valeur;
+    boite.querySelector('[data-choix="toujours"]').hidden = !d.toujours;
+    if (!boite.open) boite.showModal();
+  }
+  async function repondrePermission(choix) {
+    const d = demande; if (!d) return;
+    if (d.valeur && choix !== "refuser" && !$("valeur-permission").value.trim()) return $("valeur-permission").focus();
+    demande = null; fermer($("permission"));
+    if (choix === "toujours") (d.conv.autorises ||= []).push(d.outil);
+    try { await appeler("/api/permission", { id: d.id, choix, valeur: d.valeur ? $("valeur-permission").value.trim() : "" }); }
+    catch (e) { avis(e.message); }
+    $("valeur-permission").value = "";
+  }
+  document.querySelectorAll("[data-choix]").forEach((b) => b.addEventListener("click", () => repondrePermission(b.dataset.choix)));
+  $("permission").addEventListener("cancel", (e) => { e.preventDefault(); repondrePermission("refuser"); });
+  function blocImages(images) {
+    return (images || []).filter((x) => x.type === "image_url").map((x, i) => {
+      const d = creer("div", "image-creee"), im = creer("img"), a = creer("div", "actions");
+      im.src = x.image_url.url; im.alt = "Image créée par B2K";
+      a.append(boutonIcone("telecharger", "Télécharger l'image", () => { const l = creer("a"); l.href = im.src; l.download = `image-b2k-${i + 1}.jpg`; l.click(); }, "Télécharger"));
+      d.append(im, a); return d;
+    });
+  }
   function blocEtapes(r, enCours) {
     if (!enCours && !r.etapes.length && !r.reflexion) return null;
     const d = creer("details", "etapes" + (enCours ? " encours" : "")), s = creer("summary"), corps = creer("div", "corps");
@@ -864,7 +907,7 @@
       boutonIcone("son", "Écouter la réponse", (b) => lire(texteDe(m), b), "Écouter"),
       boutonIcone("copier", "Copier la réponse", (b) => copier(texteDe(m), b)));
     if (i > 0 && conv.messages[i - 1].role === "user") a.append(boutonIcone("reessayer", "Réessayer la réponse", () => reessayer(conv, i)));
-    ligne.append(rendu, a);
+    ligne.append(rendu, ...blocImages(m.images), a);
     if (m.meta && m.meta.model) ligne.append(creer("div", "infos", [m.meta.model, m.meta.tokens && m.meta.tokens + " tokens", duree(m.meta.seconds)].filter(Boolean).join(" · ")));
     if (m.erreur && i === conv.messages.length - 1) ligne.append(boutonsPanne(conv, i, m.erreur));
     return ligne;
@@ -901,7 +944,7 @@
     const r = creer("div", "rendu"); r.append(mettreEnForme(direct.texte, false));
     // On garde le défilement horizontal des blocs de code pendant l'écriture
     const positions = [...direct.el.querySelectorAll(".code pre")].map((x) => x.scrollLeft);
-    direct.el.replaceChildren(et, r);
+    direct.el.replaceChildren(et, r, ...blocImages(direct.images));
     direct.el.querySelectorAll(".code pre").forEach((x, i) => { if (positions[i]) x.scrollLeft = positions[i]; });
     const pensee = direct.el.querySelector(".pensee"); if (pensee) pensee.scrollTop = pensee.scrollHeight;
     if (coller) enBas();
@@ -919,6 +962,9 @@
     } else if (nom === "activite") r.activite = d.texte;
     else if (nom === "reflexion") { r.reflexion += d.texte; r.activite = ""; }
     else if (nom === "texte") { r.texte += d.texte; r.activite = ""; }
+    else if (nom === "image") r.images.push({ type: "image_url", image_url: { url: d.url } });
+    else if (nom === "permission") demanderPermission(d);
+    else if (nom === "permission_finie") { if (demande && demande.id === d.id) { demande = null; fermer($("permission")); } }
     else if (nom === "effacer") r.texte = "";
     else if (nom === "compressed") r.conv.resume = { texte: d.resume, jusqua: r.conv.messages.length - d.gardes };
     else if (nom === "final") { r.texte = d.text; r.meta = { model: d.model, tokens: d.tokens, seconds: d.seconds }; }
@@ -928,7 +974,7 @@
   async function lancer(conv) {
     taire();
     const ctrl = new AbortController();
-    const moi = direct = { conv, ctrl, el: creer("div", "ligne assistant"), etapes: [], reflexion: "", texte: "", activite: "", debut: Date.now() };
+    const moi = direct = { conv, ctrl, el: creer("div", "ligne assistant"), etapes: [], images: [], reflexion: "", texte: "", activite: "", debut: Date.now() };
     enregistrer(); afficherListe(); afficherJournal();
     const horloge = setInterval(prevoir, 1000);
     let garde, verrou;
@@ -941,7 +987,7 @@
       if (conv.resume) messages.unshift({ role: "system", content: conv.resume.texte });
       const res = await fetch("/api/chat/stream", {
         method: "POST", headers: { "Content-Type": "application/json" }, signal: ctrl.signal,
-        body: JSON.stringify({ messages, model: REGLAGES.modele, nom: REGLAGES.nom, consignes: REGLAGES.consignes }),
+        body: JSON.stringify({ messages, model: REGLAGES.modele, nom: REGLAGES.nom, consignes: REGLAGES.consignes, autorises: conv.autorises || [] }),
       });
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
@@ -968,12 +1014,12 @@
     }
     clearInterval(horloge); clearTimeout(garde);
     try { verrou?.release(); } catch (e) { /* rien */ }
-    direct = null;
+    direct = null; demande = null; fermer($("permission"));
     actualiserCompte();
     if (moi.abandon) return etatEnvoi();
-    if (moi.texte.trim()) {
+    if (moi.texte.trim() || moi.images.length) {
       const etapes = moi.etapes.filter((e) => e.etat !== "en_cours");
-      conv.messages.push({ role: "assistant", content: moi.texte, etapes, reflexion: moi.reflexion.slice(0, 6000), meta: moi.meta, erreur: moi.erreur || undefined });
+      conv.messages.push({ role: "assistant", content: moi.texte || "Voici ton image.", images: moi.images.length ? moi.images : undefined, etapes, reflexion: moi.reflexion.slice(0, 6000), meta: moi.meta, erreur: moi.erreur || undefined });
     } else conv.messages[conv.messages.length - 1].erreur = moi.erreur || "Réponse vide.";
     enregistrer();
     if (conversations[courante] === conv) {

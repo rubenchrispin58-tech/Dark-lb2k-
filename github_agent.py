@@ -5,7 +5,7 @@ GITHUB_TOKEN (variable Render) : jeton « fine-grained » avec les droits
 Contents, Pull requests, Workflows et Administration en écriture, Actions en lecture.
 
 Sécurité : l'agent n'écrit jamais sur la branche principale. Il travaille sur la branche
-« b2k-agent » et ouvre une proposition que l'administrateur accepte d'un clic.
+« b2k-agent » et ouvre une proposition. gh_publier l'applique, après l'autorisation de l'administrateur.
 Les programmes sont lancés dans GitHub Actions, jamais sur ce serveur (qui contient les clés).
 """
 
@@ -27,6 +27,9 @@ MAX_LECTURE = 40_000
 ATTENTE_TEST = 240  # secondes
 
 SECRET = re.compile(r"gh[pousr]_\w{30,}|github_pat_\w{30,}|gsk_\w{30,}|sk-or-v1-\w{30,}|\b\d{8,10}:AA[\w-]{30,}|AIza[\w-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY")
+
+
+CHEMIN_OK = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,99}")  # nom de variable d'environnement
 
 
 class Refus(Exception):
@@ -51,6 +54,7 @@ OUTILS = [
            depot=DEPOT, chemin=CHEMIN, ancien="Texte exact à remplacer, présent une seule fois", nouveau="Nouveau texte"),
     _outil("gh_supprimer", "Supprime un fichier.", depot=DEPOT, chemin=CHEMIN),
     _outil("gh_creer_depot", "Crée un nouveau dépôt privé.", nom="Nom du dépôt", description="Une phrase"),
+    _outil("gh_publier", "Applique les changements préparés à la branche principale. Render redéploie souvent tout seul ensuite.", depot=DEPOT),
     _outil("gh_tester", "Exécute vraiment des commandes Linux sur les fichiers du dépôt, dans une machine jetable de GitHub "
            "(Python et Node installés), et renvoie le résultat. Aucune clé n'y est disponible.",
            depot=DEPOT, commandes="Commandes bash, ex. pip install -r requirements.txt && python -m pytest"),
@@ -68,6 +72,7 @@ def titre(nom: str, a: dict) -> tuple[str, str, str]:
         "gh_modifier": (f"Modification de {ou}", f"Fichier modifié : {ou}"),
         "gh_supprimer": (f"Suppression de {ou}", f"Fichier supprimé : {ou}"),
         "gh_creer_depot": (f"Création du dépôt {ou}", f"Dépôt créé : {ou}"),
+        "gh_publier": (f"Publication des changements de {ou}", f"Changements publiés : {ou}"),
         "gh_tester": (f"Test réel de {ou} sur GitHub (1 à 4 minutes)", f"Test terminé : {ou}"),
     }[nom]
     return ("page" if nom in ("gh_depots", "gh_fichiers", "gh_lire") else "commande"), pendant, fini
@@ -189,6 +194,11 @@ class Agent:
             d = (await self.api("GET", f"{r}/git/trees/{quote(b)}?recursive=1")).json()
             f = [f"{x['path']} ({x.get('size', 0)} octets)" for x in d["tree"] if x["type"] == "blob"]
             return "\n".join(f[:400]) or "Dépôt vide.", f"{len(f)} fichiers"
+        if nom == "gh_publier":
+            pr = await self.preparer(r)
+            await self.api("PUT", f"{r}/pulls/{pr['number']}/merge", merge_method="squash")
+            self.modifies.discard(r)
+            return "Changements appliqués à la branche principale.", ""
         if nom == "gh_tester":
             return await self.tester(r, str(a.get("commandes", "")))
 
@@ -256,6 +266,16 @@ class Agent:
         journal = re.sub(r"^\ufeff?\d{4}-\S+Z ", "", journal, flags=re.M)
         return f"{'RÉUSSI' if reussi else 'ÉCHEC'}\nFin du journal :\n{journal[-7000:]}", "Réussi" if reussi else "Le programme a échoué"
 
+    async def preparer(self, r: str) -> dict:
+        """Ouvre ou retrouve la proposition d'un dépôt."""
+        essai = await self.contenu(r, WORKFLOW, BRANCHE)
+        if essai:  # le fichier de test n'a rien à faire dans le projet
+            await self.api("DELETE", f"{r}/contents/{WORKFLOW}", message="Retire le test", branch=BRANCHE, sha=essai[1])
+        ouvertes = (await self.api("GET", f"{r}/pulls?state=open&head={self.moi}:{BRANCHE}")).json()
+        return ouvertes[0] if ouvertes else (await self.api(
+            "POST", f"{r}/pulls", title="Changements de B2K Agent", head=BRANCHE, base=self.principales[r],
+            body="Changements préparés par B2K Agent. Relis-les avant d'accepter.")).json()
+
     async def proposer(self) -> str:
         """Ouvre (ou retrouve) la proposition de chaque dépôt modifié et renvoie le texte à montrer."""
         lignes = []
@@ -263,16 +283,10 @@ class Agent:
             nom, principale = r.rsplit("/", 1)[1], self.principales[r]
             lien = f"https://github.com/{self.moi}/{nom}/compare/{quote(principale)}...{BRANCHE}?expand=1"
             try:
-                essai = await self.contenu(r, WORKFLOW, BRANCHE)
-                if essai:  # le fichier de test n'a rien à faire dans le projet
-                    await self.api("DELETE", f"{r}/contents/{WORKFLOW}", message="Retire le test", branch=BRANCHE, sha=essai[1])
-                ouvertes = (await self.api("GET", f"{r}/pulls?state=open&head={self.moi}:{BRANCHE}")).json()
-                lien = (ouvertes[0] if ouvertes else (await self.api(
-                    "POST", f"{r}/pulls", title="Changements de B2K Agent", head=BRANCHE, base=principale,
-                    body="Changements préparés par B2K Agent. Relis-les avant d'accepter.")).json())["html_url"]
+                lien = (await self.preparer(r))["html_url"]
             except (Refus, httpx.HTTPError):
                 pass  # le lien de comparaison permet de faire la même chose à la main
             lignes.append(f"- [{nom}]({lien})")
         if not lignes:
             return ""
-        return ("\n\n**Rien n'est encore appliqué.** Ouvre le lien, relis, puis touche « Merge pull request » pour accepter :\n" + "\n".join(lignes))
+        return ("\n\n**Rien n'est encore appliqué.** Écris « publie » pour appliquer, ou relis d'abord ici :\n" + "\n".join(lignes))
