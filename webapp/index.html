@@ -193,6 +193,13 @@
   #apercu-permission { max-height: 38vh; overflow: auto; margin: 0 0 14px; padding: 12px; border-radius: 10px; background: var(--panneau-2); font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
   #valeur-permission { width: 100%; margin-bottom: 14px; }
   .image-creee { margin: 4px 0 12px; } .image-creee img { display: block; max-width: 100%; border-radius: 14px; }
+  .installer { position: fixed; left: 12px; right: 12px; bottom: 14px; z-index: 60; display: flex; gap: 10px; align-items: center; padding: 12px 14px; border-radius: 16px; background: var(--panneau); border: 1px solid var(--rouge-trait); box-shadow: 0 12px 34px rgba(0,0,0,.6); animation: monte .3s ease; }
+  .installer img { width: 40px; height: 40px; border-radius: 10px; }
+  .installer p { margin: 0; flex: 1; font-size: 14px; line-height: 1.4; }
+  .installer .bouton { padding: 9px 16px; white-space: nowrap; }
+  .installer .fermer { background: none; border: 0; color: var(--discret); padding: 4px; cursor: pointer; }
+  .installer .fermer svg { width: 20px; height: 20px; }
+  @keyframes monte { from { transform: translateY(20px); opacity: 0; } }
   #formules { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 6px 0 12px; } #formules .modele { margin: 0; } #formules b { display: block; font: 800 24px/1.3 var(--mono); }
   #usdt-adresse { overflow-wrap: anywhere; } #bloc-usdt { display: block; margin-top: 8px; } #bloc-usdt[hidden] { display: none; } #formule-client { margin-top: 8px; }
   .colonne { display: grid; gap: 8px; } .colonne .bouton { text-align: center; text-decoration: none; color: #fff; }
@@ -1161,6 +1168,42 @@
   if (courante) { afficherListe(); afficherJournal(); } else nouvelleConversation();
   // Installable sur l'écran d'accueil et ouvrable hors ligne
   if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+
+  // Proposer l'installation sur l'écran d'accueil
+  (function proposerInstall() {
+    const installee = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+    let cache = false;
+    try { cache = localStorage.getItem("install-cache") === "1"; } catch (e) { /* rien */ }
+    if (installee || cache) return;
+    const iOS = /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.MSStream;
+
+    function banniere(contenu) {
+      const b = creer("div", "installer");
+      const im = creer("img"); im.src = "/icon-192.png"; im.alt = "";
+      const x = creer("button", "fermer"); x.innerHTML = icone("croix"); x.setAttribute("aria-label", "Fermer");
+      x.addEventListener("click", () => { b.remove(); try { localStorage.setItem("install-cache", "1"); } catch (e) { /* rien */ } });
+      b.append(im, contenu, x); document.body.append(b);
+      return b;
+    }
+
+    // Android et ordinateur : vrai bouton « Installer » (Apple ne le permet pas sur iPhone)
+    addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      const p = creer("p", "", "Installe Dark B2K sur ton appareil.");
+      const bt = creer("button", "bouton plein", "Installer");
+      const b = banniere(p); b.insertBefore(bt, b.lastChild);
+      bt.addEventListener("click", async () => {
+        bt.disabled = true; e.prompt();
+        const choix = await e.userChoice;
+        if (choix.outcome === "accepted") b.remove();
+      });
+    });
+
+    // iPhone : pas d'installation automatique possible, on montre les étapes
+    if (iOS) setTimeout(() => {
+      if (!document.querySelector(".installer")) banniere(creer("p", "", "Installe l'appli : touche Partager en bas, puis « Sur l'écran d'accueil »."));
+    }, 1500);
+  })();
 })();
 </script>
 </body>
