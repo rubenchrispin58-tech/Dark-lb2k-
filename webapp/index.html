@@ -356,6 +356,8 @@
       <label><span>Vitesse de lecture</span><select data-reglage="vitesse"><option value="0.9">Posée</option><option value="1">Normale</option><option value="1.2">Un peu rapide</option><option value="1.35">Rapide</option></select></label>
       <label><span>Ton</span><select data-reglage="timbre"><option value="0.65">Très grave</option><option value="0.8">Grave</option><option value="1">Normal</option><option value="1.15">Jeune</option></select></label>
       <label><span>Voix</span><select data-reglage="voix"><option value="">Automatique</option></select></label>
+      <label class="bascule" id="ligne-voix-gemini" hidden><span>Voix humaine (Gemini)</span><input type="checkbox" data-reglage="voixGemini"></label>
+      <label id="ligne-voix-g" hidden><span>Voix Gemini</span><select data-reglage="voixG"></select></label>
       <button id="essai-voix"></button>
     </div>
 
@@ -428,16 +430,16 @@
   }
 
   // ---------- réglages ----------
-  const REGLAGES = { modele: "v52", couleur: "rouge", taille: "16", infos: false, nom: "", consignes: "", entree: !matchMedia("(pointer: coarse)").matches, langue: "fr-FR", vitesse: "0.9", timbre: "0.65", voix: "", version: 1 };
+  const REGLAGES = { modele: "v52", couleur: "rouge", taille: "16", infos: false, nom: "", consignes: "", entree: !matchMedia("(pointer: coarse)").matches, langue: "fr-FR", vitesse: "0.9", timbre: "0.65", voix: "", voixGemini: false, voixG: "Charon", version: 1 };
   try {
     const anciens = JSON.parse(localStorage.getItem("reglages"));
-    if (anciens && anciens.version !== 7) {
+    if (anciens && anciens.version < 7) {
       delete anciens.infos; delete anciens.vitesse; delete anciens.timbre;  // voix plus grave
       if (![4, 5, 6].includes(anciens.version)) anciens.modele = anciens.modele === "simple" ? "v3" : "v52";
     }
     Object.assign(REGLAGES, anciens);
   } catch (e) { /* stockage bloqué */ }
-  REGLAGES.version = 7;
+  REGLAGES.version = 8;
   function appliquerReglages() {
     document.documentElement.dataset.couleur = REGLAGES.couleur;
     document.documentElement.style.setProperty("--taille", REGLAGES.taille + "px");
@@ -770,9 +772,48 @@
   let lecture = null;
   function taire() {
     if (!lecture) return;
-    const b = lecture.bouton; lecture = null;
-    speechSynthesis.cancel();
+    const b = lecture.bouton; const a = lecture.audio; lecture = null;
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    if (a) { a.pause(); a.src = ""; }
     b.classList.remove("actif"); b.innerHTML = icone("son") + "<span>Écouter</span>";
+  }
+  // ---------- voix Gemini (humaine) : chargée depuis le serveur ----------
+  let voixGeminiDispo = false;
+  function nettoyerPourVoix(texte) {
+    return texte.replace(/```dialogue\n([\s\S]*?)(```|$)/gi, "$1").replace(/```[\s\S]*?(```|$)/g, "\nLe code est affiché à l'écran.\n")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/https?:\/\/\S+/g, "un lien")
+      .replace(/^[\s|:-]+$/gm, "").replace(/[*`#>]/g, "").replace(/\|/g, ", ").replace(/\p{Extended_Pictographic}/gu, "").trim();
+  }
+  (async () => {
+    try {
+      const r = await fetch("/api/voix/liste"); const d = await r.json();
+      voixGeminiDispo = d.actif;
+      const sel = document.querySelector('[data-reglage="voixG"]');
+      if (sel && d.voix) { sel.replaceChildren(...Object.entries(d.voix).map(([k, v]) => new Option(k + " — " + v, k))); sel.value = REGLAGES.voixG; }
+      $("ligne-voix-gemini").hidden = !voixGeminiDispo;
+      $("ligne-voix-g").hidden = !voixGeminiDispo || !REGLAGES.voixGemini;
+    } catch (e) { /* voix Gemini indisponible : on garde celle du navigateur */ }
+  })();
+  document.querySelector('[data-reglage="voixGemini"]').addEventListener("change", (e) => { $("ligne-voix-g").hidden = !e.target.checked; });
+  async function lireGemini(texte, bouton) {
+    const propre = nettoyerPourVoix(texte);
+    if (!propre) return;
+    const moi = lecture = { bouton, audio: null };
+    bouton.classList.add("actif"); bouton.innerHTML = icone("stop") + "<span>Chargement…</span>";
+    try {
+      const r = await fetch("/api/voix", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ texte: propre, voix: REGLAGES.voixG }) });
+      if (!r.ok) throw new Error("http " + r.status);
+      const blob = await r.blob();
+      if (lecture !== moi) return;  // arrêté entre-temps
+      const a = moi.audio = new Audio(URL.createObjectURL(blob));
+      bouton.innerHTML = icone("stop") + "<span>Arrêter</span>";
+      a.onended = () => { if (lecture === moi) taire(); };
+      a.onerror = () => { if (lecture === moi) { taire(); avis("La lecture audio a échoué."); } };
+      await a.play();
+    } catch (e) {
+      if (lecture === moi) { lecture = null; bouton.classList.remove("actif"); bouton.innerHTML = icone("son") + "<span>Écouter</span>"; }
+      lireNavigateur(texte, bouton);  // repli sur la voix du navigateur
+    }
   }
   const voixLangue = () => ("speechSynthesis" in window ? speechSynthesis.getVoices() : []).filter((v) => v.lang.toLowerCase().startsWith(REGLAGES.langue.slice(0, 2)));
   function listerVoix() {
@@ -785,12 +826,16 @@
   $("essai-voix").innerHTML = icone("son") + "<span>Écouter</span>";
   $("essai-voix").addEventListener("click", (e) => lire({ fr: "Salut ! Moi c'est B2K. Dis-moi ce que tu veux coder, et on s'y met.", en: "Hey! I'm B2K. Tell me what you want to code, and let's go.", es: "¡Hola! Soy B2K. Dime qué quieres programar y empezamos." }[REGLAGES.langue.slice(0, 2)], e.currentTarget));
   function lire(texte, bouton) {
+    if (lecture && lecture.bouton === bouton) return taire();
+    taire();
+    if (voixGeminiDispo && REGLAGES.voixGemini) return lireGemini(texte, bouton);
+    return lireNavigateur(texte, bouton);
+  }
+  function lireNavigateur(texte, bouton) {
     if (!("speechSynthesis" in window)) return avis("La lecture audio n'est pas disponible dans ce navigateur.");
     if (lecture && lecture.bouton === bouton) return taire();
     taire();
-    const propre = texte.replace(/```dialogue\n([\s\S]*?)(```|$)/gi, "$1").replace(/```[\s\S]*?(```|$)/g, "\nLe code est affiché à l'écran.\n")
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/https?:\/\/\S+/g, "un lien")
-      .replace(/^[\s|:-]+$/gm, "").replace(/[*`#>]/g, "").replace(/\|/g, ", ").replace(/\p{Extended_Pictographic}/gu, "").trim();
+    const propre = nettoyerPourVoix(texte);
     // Des phrases courtes : les navigateurs coupent les textes trop longs
     const phrases = propre.split(/\n+|(?<=[^\d\s][.!?])\s+/).flatMap((p) => p.match(/.{1,200}(?:\s|$)|.{1,200}/g) || []).map((p) => p.trim()).filter(Boolean);
     if (!phrases.length) return;

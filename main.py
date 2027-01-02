@@ -47,6 +47,7 @@ import acces
 import github_agent
 import render_agent
 import connexions
+import voix
 import reglages
 from prompts import (
     SYSTEM_PROMPT,
@@ -1067,6 +1068,7 @@ async def verifier_cles() -> None:
             etat_cles[nom] = str(e)[:150] or type(e).__name__
     etat_cles["connexions"] = ", ".join(connexions.SERVICES) or "aucune"
     etat_cles["images"] = "clés présentes" if CF_COMPTE and CF_CLE else "pas de clé"
+    etat_cles["voix"] = f"Gemini {voix.MODELE}" if voix.disponible() else "voix du navigateur (pas de clé Gemini)"
     log.info("Clés : %s", etat_cles)
 
 
@@ -1153,6 +1155,30 @@ async def moi(request: Request, response: Response):
     data = acces.resume(compte)
     data["formules"] = formules_actuelles()
     return data
+
+
+class VoixDemande(BaseModel):
+    texte: str
+    voix: str = voix.VOIX_DEFAUT
+
+
+@app.get("/api/voix/liste")
+async def voix_liste():
+    return {"actif": voix.disponible(), "defaut": voix.VOIX_DEFAUT, "voix": voix.VOIX}
+
+
+@app.post("/api/voix")
+async def voix_synthese(demande: VoixDemande, request: Request):
+    if not voix.disponible():
+        raise HTTPException(status_code=503, detail="Voix Gemini non configurée (GEMINI_API_KEY).")
+    if acces._depasse("voix:" + ip_de(request), 60, 3600):
+        raise HTTPException(status_code=429, detail="Trop de lectures, attends un peu.")
+    try:
+        wav = await voix.synthiser(demande.texte, demande.voix)
+    except Exception as e:
+        log.warning("Voix Gemini : %s", e)
+        raise HTTPException(status_code=502, detail="La voix Gemini n'a pas répondu.")
+    return Response(content=wav, media_type="audio/wav", headers={"Cache-Control": "no-store"})
 
 
 class Code(BaseModel):
