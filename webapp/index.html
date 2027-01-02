@@ -371,7 +371,7 @@
       <a class="lien" href="https://t.me/Darkb2k_bot" target="_blank" rel="noopener noreferrer"><span>Dark B2K sur Telegram</span></a>
       <a class="lien" href="https://wa.me/50943528461" target="_blank" rel="noopener noreferrer"><span>Contacter l'administrateur</span></a>
     </div>
-    <p class="note">Dark B2K, version 5.4. L'IA peut se tromper : vérifie les informations importantes.</p>
+    <p class="note">Dark B2K, version 5.5. L'IA peut se tromper : vérifie les informations importantes.</p>
   </div>
 </dialog>
 
@@ -428,16 +428,16 @@
   }
 
   // ---------- réglages ----------
-  const REGLAGES = { modele: "v52", couleur: "rouge", taille: "16", infos: false, nom: "", consignes: "", entree: !matchMedia("(pointer: coarse)").matches, langue: "fr-FR", vitesse: "1", timbre: "0.8", voix: "", version: 1 };
+  const REGLAGES = { modele: "v52", couleur: "rouge", taille: "16", infos: false, nom: "", consignes: "", entree: !matchMedia("(pointer: coarse)").matches, langue: "fr-FR", vitesse: "0.9", timbre: "0.65", voix: "", version: 1 };
   try {
     const anciens = JSON.parse(localStorage.getItem("reglages"));
-    if (anciens && anciens.version !== 6) {
-      delete anciens.infos; delete anciens.vitesse; delete anciens.timbre;  // nouvelle voix grave
-      if (anciens.version !== 4 && anciens.version !== 5) anciens.modele = anciens.modele === "simple" ? "v3" : "v52";
+    if (anciens && anciens.version !== 7) {
+      delete anciens.infos; delete anciens.vitesse; delete anciens.timbre;  // voix plus grave
+      if (![4, 5, 6].includes(anciens.version)) anciens.modele = anciens.modele === "simple" ? "v3" : "v52";
     }
     Object.assign(REGLAGES, anciens);
   } catch (e) { /* stockage bloqué */ }
-  REGLAGES.version = 6;
+  REGLAGES.version = 7;
   function appliquerReglages() {
     document.documentElement.dataset.couleur = REGLAGES.couleur;
     document.documentElement.style.setProperty("--taille", REGLAGES.taille + "px");

@@ -88,10 +88,7 @@ MODELES_NVIDIA = ["nvidia:" + m.strip() for m in os.environ.get(
 # deepseek/deepseek-v4.1-flash-1214). Elles passent en premier, avant toutes les autres.
 MODELES_PERSO = [m.strip() for m in os.environ.get("MODELES_PERSO", "").split(",") if m.strip()]
 # IA de code de secours, de fournisseurs différents : quand les limites du jour tombent, il en reste toujours une
-MODELES_SECOURS = [m.strip() for m in os.environ.get(
-    "MODELES_SECOURS",
-    "thinkingmachines/inkling-small:free,qwen/qwen3.8-27b:free,poolside/laguna-s-2.1:free,cohere/north-mini-code:free"
-).split(",") if m.strip()]
+MODELES_SECOURS = [m.strip() for m in os.environ.get("MODELES_SECOURS", "").split(",") if m.strip()]
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 CF_COMPTE = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 CF_CLE = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
