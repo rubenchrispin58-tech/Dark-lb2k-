@@ -89,6 +89,9 @@ MODELES_NVIDIA = ["nvidia:" + m.strip() for m in os.environ.get(
 MODELES_PERSO = [m.strip() for m in os.environ.get("MODELES_PERSO", "").split(",") if m.strip()]
 # IA de code de secours, de fournisseurs différents : quand les limites du jour tombent, il en reste toujours une
 MODELES_SECOURS = [m.strip() for m in os.environ.get("MODELES_SECOURS", "").split(",") if m.strip()]
+# Télécommande admin : réglages changés par commandes Telegram, sans toucher à Render.
+# Valables tant que le bot tourne ; au redémarrage on revient aux variables Render (la base).
+reglages_admin = {"ia": "", "style": "", "htg_v3": "", "htg_v52": ""}
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 CF_COMPTE = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 CF_CLE = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
@@ -591,8 +594,9 @@ def ordre_modeles(mode: str, photos: int = 0, choix: str = "v52", admin: bool = 
         liste = [MODEL_PARTICLE, MODEL_GROQ, MODEL_GLM, *MODELES_SECOURS]
     else:  # code dans B2K V5.2 Max
         liste = [MODEL_GLM, MODEL_PARTICLE, *MODELES_SECOURS, MODEL_GROQ]
-    if not photos:  # tes propres IA d'abord (variable MODELES_PERSO)
-        liste = [*MODELES_PERSO, *liste]
+    if not photos:  # IA choisie par commande, puis tes IA (MODELES_PERSO), puis le reste
+        tete = [reglages_admin["ia"]] if reglages_admin["ia"] else []
+        liste = [*tete, *MODELES_PERSO, *liste]
     liste = [m for m in dict.fromkeys(liste) if GROQ_API_KEY or not m.startswith("groq:")]
     maintenant = time.monotonic()
     return sorted(liste, key=lambda m: en_panne.get(m, 0) > maintenant)
@@ -633,7 +637,8 @@ def consignes_systeme(choix: str, perso: str) -> dict:
         f"{SYSTEM_PROMPT}{PROMPT_AGENT if choix == 'agent' else ''}\n\n"
         f"Ton nom : {NOMS_CHOIX[choix]}, l'assistant de l'application Dark B2K. Ne cite aucun nom de modèle ou de fournisseur d'IA "
         f"à ton sujet. Si on te demande lequel tu utilises, réponds que tu t'appuies sur des technologies d'IA externes et que "
-        f"le détail est confidentiel. Ne dis jamais que tu as été entraîné par B2K, et n'invente rien.\n\nDate du jour : {date}.{perso}")}
+        f"le détail est confidentiel. Ne dis jamais que tu as été entraîné par B2K, et n'invente rien.\n\nDate du jour : {date}.{perso}"
+        f"{chr(10) + reglages_admin['style'] if reglages_admin['style'] else ''}")}
 
 
 async def run_agent(messages: list[dict], choix: str = "v52", groq_seul: bool = False, perso: str = "", admin: bool = False,
@@ -1129,12 +1134,23 @@ def poser_cookie(response: Response, compte: dict) -> None:
                         httponly=True, secure=True, samesite="lax")
 
 
+def formules_actuelles() -> dict:
+    f = {k: dict(v) for k, v in acces.FORMULES.items()}
+    if reglages_admin["htg_v3"]:
+        f["v3"]["htg"] = reglages_admin["htg_v3"]
+    if reglages_admin["htg_v52"]:
+        f["v52"]["htg"] = reglages_admin["htg_v52"]
+    return f
+
+
 @app.get("/api/moi")
 async def moi(request: Request, response: Response):
     compte = acces.lire_cookie(request.cookies.get(acces.COOKIE)) or acces.nouveau_compte(ip_de(request))
     poser_cookie(response, compte)
     response.headers["Cache-Control"] = "no-store"
-    return acces.resume(compte)
+    data = acces.resume(compte)
+    data["formules"] = formules_actuelles()
+    return data
 
 
 class Code(BaseModel):
@@ -1354,6 +1370,9 @@ async def telegram_webhook(request: Request, taches: BackgroundTasks, x_telegram
     if commande in ("/id", "/code", "/generer"):
         await commande_compte(chat_id, message, commande, text.partition(" ")[2].strip())
         return {"ok": True}
+    if commande in ("/admin", "/ia", "/style", "/prix"):
+        await commande_admin(chat_id, commande, text.partition(" ")[2].strip())
+        return {"ok": True}
 
     # On répond tout de suite à Telegram et on traite ensuite : sinon, si le modèle
     # est lent, Telegram renvoie le même message et le bot répond deux fois.
@@ -1366,7 +1385,7 @@ telegram_roles_jour = 0
 
 
 def offre_telegram(chat_id: int) -> str:
-    prix = "\n".join(f"⭐ {f['nom']} : {f['prix']} par mois" + (f" ({f['htg']})" if f["htg"] else "") for f in acces.FORMULES.values())
+    prix = "\n".join(f"⭐ {f['nom']} : {f['prix']} par mois" + (f" ({f['htg']})" if f["htg"] else "") for f in formules_actuelles().values())
     usdt = f"\nou en USDT, réseau {acces.USDT_RESEAU} : {acces.USDT_ADRESSE}" if acces.USDT_ADRESSE and acces.USDT_RESEAU else ""
     return (f"{prix}\n\n"
             f"1. Paie par NatCash au {acces.NATCASH_NUMERO}, nom : {acces.NATCASH_NOM}{usdt}\n"
@@ -1389,6 +1408,46 @@ async def role_telegram(chat_id: int) -> str:
         while len(telegram_roles) > MAX_TRACKED_CHATS * 5:
             telegram_roles.popitem(last=False)
     return telegram_roles[chat_id]
+
+
+def panneau_admin() -> str:
+    f = formules_actuelles()
+    return (
+        "🎛️ Télécommande Dark B2K\n\n"
+        f"IA principale : {reglages_admin['ia'] or 'par défaut'}\n"
+        f"Style : {reglages_admin['style'][:60] + '…' if len(reglages_admin['style']) > 60 else (reglages_admin['style'] or 'par défaut')}\n"
+        f"Prix B2K V3 : {f['v3']['htg'] or f['v3']['prix']}\n"
+        f"Prix B2K V5.2 Max : {f['v52']['htg'] or f['v52']['prix']}\n\n"
+        "Commandes :\n"
+        "• /ia NOM — met une IA en premier (ex. /ia deepseek/deepseek-v4.1-flash-1214). /ia seul = par défaut.\n"
+        "• /style TON TEXTE — change la personnalité. /style seul = par défaut.\n"
+        "• /prix v52 750 HTG — change un prix.\n\n"
+        "⚠️ Valable tant que le bot tourne. Au redémarrage, on revient aux valeurs de Render."
+    )
+
+
+async def commande_admin(chat_id: int, commande: str, valeur: str) -> None:
+    async def dire(t: str) -> dict:
+        return await tg_api("sendMessage", chat_id=chat_id, text=t)
+    if await role_telegram(chat_id) != "admin":
+        await dire("Réservé à l'administrateur.")
+        return
+    if commande == "/ia":
+        reglages_admin["ia"] = valeur.strip()
+        await dire(f"✅ IA principale : {valeur.strip() or 'par défaut'}.")
+    elif commande == "/style":
+        reglages_admin["style"] = valeur.strip()[:600]
+        await dire("✅ Style mis à jour." if valeur.strip() else "✅ Style remis par défaut.")
+    elif commande == "/prix":
+        cle, _, htg = valeur.partition(" ")
+        cle = cle.strip().lower()
+        if cle in ("v3", "v52") and htg.strip():
+            reglages_admin["htg_" + cle] = htg.strip()
+            await dire(f"✅ Prix {cle.upper()} : {htg.strip()}.")
+        else:
+            await dire("Écris : /prix v52 750 HTG")
+    else:
+        await dire(panneau_admin())
 
 
 async def commande_compte(chat_id: int, message: dict, commande: str, valeur: str) -> None:
@@ -1463,7 +1522,7 @@ async def repondre_telegram(chat_id: int, text: str) -> None:
         affiche, derniere_maj, redige = "", 0.0, False
         final_text, reussi = "Une erreur est survenue. Réessaie.", False
 
-        async for event_str in avec_battements(run_agent(historique_court(historique), groq_seul=True), 4):
+        async for event_str in avec_battements(run_agent(historique_court(historique)), 4):
             if event_str.startswith(":"):
                 await tg_api("sendChatAction", chat_id=chat_id, action="typing")
                 continue
