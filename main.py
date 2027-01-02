@@ -14,6 +14,7 @@ Variables d'environnement :
   CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN   (facultatifs : création d'images, gratuite dans une limite par jour)
   NVIDIA_API_KEY            (facultatif : IA de codage gratuites, pour l'administrateur seulement, car NVIDIA
                              réserve cette offre aux essais et non à un service vendu)
+  MODELES_PERSO            (facultatif : tes propres IA OpenRouter, même payantes, utilisées en premier)
   CONNEXION_...             (facultatif : autres services pour B2K Agent, voir connexions.py)
   MODEL_GLM, MODEL_PARTICLE, MODELES_SECOURS, MODELES_NVIDIA (facultatifs : choisir les IA et les secours)
 """
@@ -83,6 +84,9 @@ NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 # NVIDIA retire souvent des modèles (erreur 410) : au démarrage, on garde seulement ceux qui répondent
 MODELES_NVIDIA = ["nvidia:" + m.strip() for m in os.environ.get(
     "MODELES_NVIDIA", "deepseek-ai/deepseek-v4.1-flash,z-ai/glm-5.3-flash,moonshotai/kimi-k3.1-pro").split(",") if m.strip()]
+# Tes propres IA : mets ici n'importe quel modèle OpenRouter (même payant, ex. anthropic/claude-haiku-4.5,
+# deepseek/deepseek-v4.1-flash-1214). Elles passent en premier, avant toutes les autres.
+MODELES_PERSO = [m.strip() for m in os.environ.get("MODELES_PERSO", "").split(",") if m.strip()]
 # IA de code de secours, de fournisseurs différents : quand les limites du jour tombent, il en reste toujours une
 MODELES_SECOURS = [m.strip() for m in os.environ.get(
     "MODELES_SECOURS",
@@ -590,6 +594,8 @@ def ordre_modeles(mode: str, photos: int = 0, choix: str = "v52", admin: bool = 
         liste = [MODEL_PARTICLE, MODEL_GROQ, MODEL_GLM, *MODELES_SECOURS]
     else:  # code dans B2K V5.2 Max
         liste = [MODEL_GLM, MODEL_PARTICLE, *MODELES_SECOURS, MODEL_GROQ]
+    if not photos:  # tes propres IA d'abord (variable MODELES_PERSO)
+        liste = [*MODELES_PERSO, *liste]
     liste = [m for m in dict.fromkeys(liste) if GROQ_API_KEY or not m.startswith("groq:")]
     maintenant = time.monotonic()
     return sorted(liste, key=lambda m: en_panne.get(m, 0) > maintenant)
@@ -1209,6 +1215,71 @@ async def repondre_permission(req: Permission, request: Request):
     return {"ok": True}
 
 
+# ---------- tâches en arrière-plan : la réponse continue même si tu fermes l'app, et reprend au retour ----------
+travaux: dict[str, dict] = {}
+GARDE_TACHE = 900  # on garde une réponse finie 15 min, le temps que tu reviennes
+
+
+def _nettoyer_travaux() -> None:
+    maintenant = time.monotonic()
+    for k in [k for k, j in travaux.items() if j["fini"] and maintenant - j["vu"] > GARDE_TACHE]:
+        travaux.pop(k, None)
+    while len(travaux) > 50:  # garde-fou mémoire
+        travaux.pop(next(iter(travaux)), None)
+
+
+async def _remplir_tache(job_id: str, source) -> None:
+    """Fait tourner la réponse et garde chaque morceau, que tu sois là ou non."""
+    job = travaux.get(job_id)
+    try:
+        async for ev in source:
+            if job is None:
+                return
+            job["events"].append(ev)
+            job["vu"] = time.monotonic()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        log.exception("Tâche en arrière-plan")
+        if job is not None:
+            job["events"].append(sse("error", {"text": "Erreur inattendue du serveur."}))
+    finally:
+        if job is not None:
+            job["fini"] = True
+            job["vu"] = time.monotonic()
+
+
+async def _diffuser_tache(job_id: str, depuis: int = 0, annoncer: bool = False):
+    job = travaux.get(job_id)
+    if job is None:
+        yield sse("error", {"text": "Cette réponse n'est plus disponible. Renvoie ton message."})
+        return
+    if annoncer:
+        yield sse("job", {"id": job_id})
+    i = depuis
+    while True:
+        if i < len(job["events"]):
+            yield job["events"][i]
+            i += 1
+        elif job["fini"]:
+            return
+        else:
+            job["vu"] = time.monotonic()
+            await asyncio.sleep(0.12)
+
+
+@app.get("/api/chat/resume")
+async def chat_resume(job: str):
+    """Reprend une réponse commencée : renvoie tout depuis le début, le serveur a continué pendant l'absence."""
+    if job not in travaux:
+        raise HTTPException(status_code=404, detail="Réponse expirée.")
+    return StreamingResponse(
+        avec_battements(_diffuser_tache(job, 0)),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/api/chat/stream")
 async def chat_stream(req: ChatRequest, request: Request):
     validate_messages(req.messages)
@@ -1238,8 +1309,12 @@ async def chat_stream(req: ChatRequest, request: Request):
                        ident=compte["id"] if compte else ip_de(request), autorises=req.autorises)
     if compter:
         source = rembourser_si_echec(source, compte["id"])
+    _nettoyer_travaux()
+    job_id = secrets.token_urlsafe(12)
+    job = travaux[job_id] = {"events": [], "fini": False, "vu": time.monotonic()}
+    job["task"] = asyncio.create_task(_remplir_tache(job_id, source))
     reponse = StreamingResponse(
-        avec_battements(source),
+        avec_battements(_diffuser_tache(job_id, 0, annoncer=True)),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

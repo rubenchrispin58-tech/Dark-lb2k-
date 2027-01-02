@@ -353,8 +353,8 @@
     <h3>Voix</h3>
     <div class="groupe">
       <label><span>Langue</span><select data-reglage="langue"><option value="fr-FR">Français</option><option value="en-US">Anglais</option><option value="es-ES">Espagnol</option></select></label>
-      <label><span>Vitesse de lecture</span><select data-reglage="vitesse"><option value="1">Normale</option><option value="1.2">Un peu rapide</option><option value="1.35">Rapide</option><option value="1.6">Très rapide</option></select></label>
-      <label><span>Ton</span><select data-reglage="timbre"><option value="1">Normal</option><option value="1.15">Jeune</option><option value="1.3">Très jeune</option></select></label>
+      <label><span>Vitesse de lecture</span><select data-reglage="vitesse"><option value="0.9">Posée</option><option value="1">Normale</option><option value="1.2">Un peu rapide</option><option value="1.35">Rapide</option></select></label>
+      <label><span>Ton</span><select data-reglage="timbre"><option value="0.65">Très grave</option><option value="0.8">Grave</option><option value="1">Normal</option><option value="1.15">Jeune</option></select></label>
       <label><span>Voix</span><select data-reglage="voix"><option value="">Automatique</option></select></label>
       <button id="essai-voix"></button>
     </div>
@@ -371,7 +371,7 @@
       <a class="lien" href="https://t.me/Darkb2k_bot" target="_blank" rel="noopener noreferrer"><span>Dark B2K sur Telegram</span></a>
       <a class="lien" href="https://wa.me/50943528461" target="_blank" rel="noopener noreferrer"><span>Contacter l'administrateur</span></a>
     </div>
-    <p class="note">Dark B2K, version 5.3. L'IA peut se tromper : vérifie les informations importantes.</p>
+    <p class="note">Dark B2K, version 5.4. L'IA peut se tromper : vérifie les informations importantes.</p>
   </div>
 </dialog>
 
@@ -428,16 +428,16 @@
   }
 
   // ---------- réglages ----------
-  const REGLAGES = { modele: "v52", couleur: "rouge", taille: "16", infos: false, nom: "", consignes: "", entree: !matchMedia("(pointer: coarse)").matches, langue: "fr-FR", vitesse: "1.35", timbre: "1.15", voix: "", version: 1 };
+  const REGLAGES = { modele: "v52", couleur: "rouge", taille: "16", infos: false, nom: "", consignes: "", entree: !matchMedia("(pointer: coarse)").matches, langue: "fr-FR", vitesse: "1", timbre: "0.8", voix: "", version: 1 };
   try {
     const anciens = JSON.parse(localStorage.getItem("reglages"));
-    if (anciens && anciens.version !== 5) {
-      delete anciens.infos;
-      if (anciens.version !== 4) { delete anciens.vitesse; anciens.modele = anciens.modele === "simple" ? "v3" : "v52"; }
+    if (anciens && anciens.version !== 6) {
+      delete anciens.infos; delete anciens.vitesse; delete anciens.timbre;  // nouvelle voix grave
+      if (anciens.version !== 4 && anciens.version !== 5) anciens.modele = anciens.modele === "simple" ? "v3" : "v52";
     }
     Object.assign(REGLAGES, anciens);
   } catch (e) { /* stockage bloqué */ }
-  REGLAGES.version = 5;
+  REGLAGES.version = 6;
   function appliquerReglages() {
     document.documentElement.dataset.couleur = REGLAGES.couleur;
     document.documentElement.style.setProperty("--taille", REGLAGES.taille + "px");
@@ -990,50 +990,83 @@
     else if (nom === "error") { r.erreur = d.text; }
     prevoir();
   }
-  async function lancer(conv) {
+  async function lancer(conv, reprendre = false) {
     taire();
     const ctrl = new AbortController();
-    const moi = direct = { conv, ctrl, el: creer("div", "ligne assistant"), etapes: [], images: [], reflexion: "", texte: "", activite: "", debut: Date.now() };
+    const moi = direct = { conv, ctrl, el: creer("div", "ligne assistant"), etapes: [], images: [], reflexion: "", texte: "", activite: "", debut: Date.now(), job: reprendre ? conv.job : undefined };
     enregistrer(); afficherListe(); afficherJournal();
     const horloge = setInterval(prevoir, 1000);
-    let garde, verrou;
-    const surveiller = () => { clearTimeout(garde); garde = setTimeout(() => { moi.silence = true; ctrl.abort(); }, 45000); };
+    let verrou;
     try { verrou = await navigator.wakeLock?.request("screen"); } catch (e) { /* l'écran pourra s'éteindre */ }
-    try {
-      surveiller();
-      const debutMessages = conv.resume ? conv.resume.jusqua : 0;
-      const messages = conv.messages.slice(debutMessages).map(({ role, content }) => ({ role, content }));
-      if (conv.resume) messages.unshift({ role: "system", content: conv.resume.texte });
-      const res = await fetch("/api/chat/stream", {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: ctrl.signal,
-        body: JSON.stringify({ messages, model: REGLAGES.modele, nom: REGLAGES.nom, consignes: REGLAGES.consignes, autorises: conv.autorises || [] }),
-      });
-      if (!res.ok) {
-        const d = await res.json().catch(() => ({}));
-        if (res.status === 402) proposerOffre(d.detail);
-        throw Object.assign(new Error(typeof d.detail === "string" ? d.detail : "Le serveur a répondu " + res.status + "."), { clair: true });
-      }
-      const lecteur = res.body.getReader(), dec = new TextDecoder();
-      let tampon = "";
-      for (;;) {
-        const { done, value } = await lecteur.read();
-        if (done) break;
+    // Lit un flux SSE dans `moi` et renvoie true si la réponse est terminée
+    async function lireFlux(faireFetch) {
+      const c = new AbortController();
+      const relais = () => c.abort();
+      moi.ctrl.signal.addEventListener("abort", relais);
+      let garde;
+      const surveiller = () => { clearTimeout(garde); garde = setTimeout(() => { moi.silence = true; c.abort(); }, 45000); };
+      try {
         surveiller();
-        tampon += dec.decode(value, { stream: true });
-        const blocs = tampon.split("\n\n"); tampon = blocs.pop();
-        for (const b of blocs) {
-          const m = b.match(/^event: (.+)\ndata: (.+)$/);
-          if (m) traiter(m[1], JSON.parse(m[2]));
+        const res = await faireFetch(c.signal);
+        if (!res.ok) {
+          const d = await res.json().catch(() => ({}));
+          if (res.status === 402) proposerOffre(d.detail);
+          if (res.status === 404) return false;
+          throw Object.assign(new Error(typeof d.detail === "string" ? d.detail : "Le serveur a répondu " + res.status + "."), { clair: true });
         }
+        const lecteur = res.body.getReader(), dec = new TextDecoder();
+        let tampon = "";
+        for (;;) {
+          const { done, value } = await lecteur.read();
+          if (done) break;
+          surveiller();
+          tampon += dec.decode(value, { stream: true });
+          const blocs = tampon.split("\n\n"); tampon = blocs.pop();
+          for (const b of blocs) {
+            const m = b.match(/^event: (.+)\ndata: (.+)$/);
+            if (!m) continue;
+            if (m[1] === "job") { moi.job = JSON.parse(m[2]).id; conv.job = moi.job; enregistrer(); }
+            else traiter(m[1], JSON.parse(m[2]));
+          }
+        }
+        return !!(moi.meta || moi.erreur);
+      } finally {
+        clearTimeout(garde); moi.ctrl.signal.removeEventListener("abort", relais);
       }
-      if (!moi.meta && !moi.erreur) moi.erreur = "La connexion a été coupée avant la fin de la réponse.";
+    }
+    try {
+      let fini = false;
+      if (!reprendre) {
+        const debutMessages = conv.resume ? conv.resume.jusqua : 0;
+        const messages = conv.messages.slice(debutMessages).map(({ role, content }) => ({ role, content }));
+        if (conv.resume) messages.unshift({ role: "system", content: conv.resume.texte });
+        fini = await lireFlux((signal) => fetch("/api/chat/stream", {
+          method: "POST", headers: { "Content-Type": "application/json" }, signal,
+          body: JSON.stringify({ messages, model: REGLAGES.modele, nom: REGLAGES.nom, consignes: REGLAGES.consignes, autorises: conv.autorises || [] }),
+        }));
+      }
+      // Reprise : le serveur continue même si tu fermes l'app ; au retour on reprend depuis le début du tampon
+      let essais = 0;
+      while (!fini && moi.job && !moi.arret && !moi.abandon && essais < 60) {
+        essais++;
+        await new Promise((r) => setTimeout(r, 1500));
+        if (moi.arret || moi.abandon) break;
+        moi.texte = ""; moi.etapes.length = 0; moi.images.length = 0; moi.reflexion = ""; moi.activite = ""; moi.meta = undefined; moi.erreur = undefined;
+        try { fini = await lireFlux((signal) => fetch("/api/chat/resume?job=" + encodeURIComponent(moi.job), { signal })); }
+        catch (e) { if (e.clair || moi.arret || moi.abandon) throw e; }
+      }
+      if (!fini && !moi.meta && !moi.erreur) moi.erreur = reprendre ? "La réponse n'a pas pu être retrouvée. Renvoie ton message." : "La connexion a été coupée avant la fin de la réponse.";
     } catch (e) {
       if (moi.arret) moi.erreur = moi.texte ? "" : "Réponse arrêtée.";
       else moi.erreur = e.clair ? e.message : moi.silence ? "Le serveur ne répond plus." : "Connexion perdue. Vérifie ton Internet, puis réessaie.";
     }
-    clearInterval(horloge); clearTimeout(garde);
+    clearInterval(horloge);
     try { verrou?.release(); } catch (e) { /* rien */ }
     direct = null; demande = null; fermer($("permission"));
+    conv.job = undefined; enregistrer();
+    if (moi.meta && document.hidden && window.Notification && Notification.permission === "granted") {
+      try { new Notification("Dark B2K", { body: "Ta réponse est prête.", icon: "/icon-192.png" }); } catch (e) { /* rien */ }
+    }
     actualiserCompte();
     if (moi.abandon) return etatEnvoi();
     if (moi.texte.trim() || moi.images.length) {
@@ -1139,6 +1172,7 @@
     if (dernier && dernier.role === "user" && texteDe(dernier) === texte && !photos.length) photos = photosDe(conv.messages.pop());
     conv.messages.push({ role: "user", content: contenu(texte, photos) });
     champ.value = ""; photos = []; ajuster(); afficherApercu(); avis("");
+    try { if (window.Notification && Notification.permission === "default" && !localStorage.getItem("notif-demande")) { localStorage.setItem("notif-demande", "1"); Notification.requestPermission().catch(() => {}); } } catch (e) { /* rien */ }
     lancer(conv);
   }
   envoyer.addEventListener("click", () => { if (direct) { direct.arret = true; direct.ctrl.abort(); } else envoi(); });
@@ -1171,7 +1205,7 @@
   charger();
   afficherCompte(); actualiserCompte();
   courante = Object.keys(conversations).sort().pop();
-  if (courante) { afficherListe(); afficherJournal(); } else nouvelleConversation();
+  if (courante) { afficherListe(); afficherJournal(); if (conversations[courante] && conversations[courante].job && !direct) lancer(conversations[courante], true); } else nouvelleConversation();
   // Installable sur l'écran d'accueil et ouvrable hors ligne
   if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
 
