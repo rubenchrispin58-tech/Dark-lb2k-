@@ -15,7 +15,7 @@ Variables d'environnement :
   NVIDIA_API_KEY            (facultatif : IA de codage gratuites, pour l'administrateur seulement, car NVIDIA
                              réserve cette offre aux essais et non à un service vendu)
   CONNEXION_...             (facultatif : autres services pour B2K Agent, voir connexions.py)
-  MODEL_GLM, MODEL_PARTICLE (facultatifs : pour choisir une autre version de ces IA)
+  MODEL_GLM, MODEL_PARTICLE, MODELES_SECOURS, MODELES_NVIDIA (facultatifs : choisir les IA et les secours)
 """
 
 import os
@@ -82,7 +82,12 @@ APP_URL = (os.environ.get("RENDER_EXTERNAL_URL") or os.environ.get("APP_URL", ""
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 # NVIDIA retire souvent des modèles (erreur 410) : au démarrage, on garde seulement ceux qui répondent
 MODELES_NVIDIA = ["nvidia:" + m.strip() for m in os.environ.get(
-    "MODELES_NVIDIA", "z-ai/glm-5.3-flash").split(",") if m.strip()]
+    "MODELES_NVIDIA", "deepseek-ai/deepseek-v4.1-flash,z-ai/glm-5.3-flash,moonshotai/kimi-k3.1-pro").split(",") if m.strip()]
+# IA de code de secours, de fournisseurs différents : quand les limites du jour tombent, il en reste toujours une
+MODELES_SECOURS = [m.strip() for m in os.environ.get(
+    "MODELES_SECOURS",
+    "thinkingmachines/inkling-small:free,qwen/qwen3.8-27b:free,poolside/laguna-s-2.1:free,cohere/north-mini-code:free"
+).split(",") if m.strip()]
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 CF_COMPTE = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 CF_CLE = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
@@ -578,13 +583,13 @@ def ordre_modeles(mode: str, photos: int = 0, choix: str = "v52", admin: bool = 
         if choix == "v3":
             liste = [*MODELES_PHOTO, GROQ_PHOTO]
     elif admin and mode != "rapide":  # le meilleur en code d'abord, quel que soit le choix
-        liste = [MODEL_GLM, *(MODELES_NVIDIA if NVIDIA_API_KEY else []), MODEL_PARTICLE, MODEL_GROQ]
+        liste = [MODEL_GLM, *(MODELES_NVIDIA if NVIDIA_API_KEY else []), MODEL_PARTICLE, *MODELES_SECOURS, MODEL_GROQ]
     elif mode == "rapide":  # discuter : Groq répond le plus vite
         liste = [MODEL_GROQ, MODEL_PARTICLE, MODEL_GLM] if choix == "v3" else [MODEL_GROQ, MODEL_GLM, MODEL_PARTICLE]
     elif choix == "v3":
-        liste = [MODEL_PARTICLE, MODEL_GROQ, MODEL_GLM]
+        liste = [MODEL_PARTICLE, MODEL_GROQ, MODEL_GLM, *MODELES_SECOURS]
     else:  # code dans B2K V5.2 Max
-        liste = [MODEL_GLM, MODEL_PARTICLE, MODEL_GROQ]
+        liste = [MODEL_GLM, MODEL_PARTICLE, *MODELES_SECOURS, MODEL_GROQ]
     liste = [m for m in dict.fromkeys(liste) if GROQ_API_KEY or not m.startswith("groq:")]
     maintenant = time.monotonic()
     return sorted(liste, key=lambda m: en_panne.get(m, 0) > maintenant)
@@ -825,7 +830,17 @@ async def _run_agent(messages: list[dict], choix: str, groq_seul: bool, perso: s
         elif code_erreur not in (400, 404, 413):  # ces erreurs viennent de la demande, pas du modèle
             en_panne[model] = time.monotonic() + PAUSE_PANNE
         if rang + 1 < len(modeles):
-            yield sse("activite", {"texte": "Je passe à une autre IA"})
+            court = lambda m: m.removeprefix("groq:").removeprefix("nvidia:")
+            suivant = modeles[rang + 1]
+            if admin:
+                raison = "trop lente" if code_erreur == 408 else "occupée"
+                txt = f"\U0001f501 {court(model)} était {raison}. Je passe à {court(suivant)}"
+                txt += " et je reprends où j'en étais." if acquis else "."
+            else:
+                txt = "\U0001f501 Je continue avec un autre moteur."
+                if acquis:
+                    txt += " Je reprends où je m'étais arrêté."
+            yield sse("activite", {"texte": txt})
 
     if agent and agent.modifies and not acquis:
         acquis = "Je n'ai pas pu finir : les IA gratuites sont occupées. Voici ce qui est déjà fait." + await agent.proposer()
