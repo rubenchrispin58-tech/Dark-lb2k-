@@ -47,6 +47,7 @@ import acces
 import github_agent
 import render_agent
 import connexions
+import reglages
 from prompts import (
     SYSTEM_PROMPT,
     PROMPT_AGENT,
@@ -91,7 +92,7 @@ MODELES_PERSO = [m.strip() for m in os.environ.get("MODELES_PERSO", "").split(",
 MODELES_SECOURS = [m.strip() for m in os.environ.get("MODELES_SECOURS", "").split(",") if m.strip()]
 # Télécommande admin : réglages changés par commandes Telegram, sans toucher à Render.
 # Valables tant que le bot tourne ; au redémarrage on revient aux variables Render (la base).
-reglages_admin = {"ia": "", "style": "", "htg_v3": "", "htg_v52": ""}
+reglages_admin = reglages.etat  # {"ia","ia_nom","style","htg_v3","htg_v52","presets":{nom: modèle}}
 NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 CF_COMPTE = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
 CF_CLE = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
@@ -1084,6 +1085,7 @@ async def surveiller_telegram():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await reglages.charger()
     taches = [asyncio.create_task(surveiller_telegram()), asyncio.create_task(verifier_cles())]
     yield
     for tache in taches:
@@ -1370,7 +1372,7 @@ async def telegram_webhook(request: Request, taches: BackgroundTasks, x_telegram
     if commande in ("/id", "/code", "/generer"):
         await commande_compte(chat_id, message, commande, text.partition(" ")[2].strip())
         return {"ok": True}
-    if commande in ("/admin", "/ia", "/style", "/prix"):
+    if commande in ("/admin", "/ia", "/style", "/prix", "/ajouter", "/retirer", "/liste"):
         await commande_admin(chat_id, commande, text.partition(" ")[2].strip())
         return {"ok": True}
 
@@ -1410,19 +1412,33 @@ async def role_telegram(chat_id: int) -> str:
     return telegram_roles[chat_id]
 
 
+def liste_versions() -> str:
+    presets = reglages_admin.get("presets") or {}
+    if not presets:
+        return "Aucune version enregistrée. Crée-en une avec /ajouter."
+    actif = reglages_admin.get("ia_nom", "")
+    return "\n".join(f"{'🟢' if nom == actif else '•'} {nom} → {mod}" for nom, mod in presets.items())
+
+
 def panneau_admin() -> str:
     f = formules_actuelles()
+    principale = reglages_admin.get("ia_nom") or reglages_admin.get("ia") or "par défaut"
     return (
         "🎛️ Télécommande Dark B2K\n\n"
-        f"IA principale : {reglages_admin['ia'] or 'par défaut'}\n"
+        f"IA principale : {principale}\n"
         f"Style : {reglages_admin['style'][:60] + '…' if len(reglages_admin['style']) > 60 else (reglages_admin['style'] or 'par défaut')}\n"
         f"Prix B2K V3 : {f['v3']['htg'] or f['v3']['prix']}\n"
         f"Prix B2K V5.2 Max : {f['v52']['htg'] or f['v52']['prix']}\n\n"
+        "📦 Tes versions d'IA :\n"
+        f"{liste_versions()}\n\n"
         "Commandes :\n"
-        "• /ia NOM — met une IA en premier (ex. /ia deepseek/deepseek-v4.1-flash-1214). /ia seul = par défaut.\n"
-        "• /style TON TEXTE — change la personnalité. /style seul = par défaut.\n"
+        "• /ajouter Nom modèle — crée une version (ex. /ajouter DarkV4 deepseek/deepseek-chat)\n"
+        "• /ia Nom — choisit la version principale (ex. /ia DarkV4). /ia seul = par défaut.\n"
+        "• /liste — voir tes versions\n"
+        "• /retirer Nom — supprime une version\n"
+        "• /style ton texte — change la personnalité. /style seul = par défaut.\n"
         "• /prix v52 750 HTG — change un prix.\n\n"
-        "⚠️ Valable tant que le bot tourne. Au redémarrage, on revient aux valeurs de Render."
+        "💾 Tout est sauvegardé : ça reste même après un redémarrage."
     )
 
 
@@ -1432,12 +1448,42 @@ async def commande_admin(chat_id: int, commande: str, valeur: str) -> None:
     if await role_telegram(chat_id) != "admin":
         await dire("Réservé à l'administrateur.")
         return
-    if commande == "/ia":
-        reglages_admin["ia"] = valeur.strip()
-        await dire(f"✅ IA principale : {valeur.strip() or 'par défaut'}.")
+    valeur = valeur.strip()
+    presets = reglages_admin.setdefault("presets", {})
+    change = True
+    if commande == "/ajouter":
+        nom, _, modele = valeur.partition(" ")
+        if nom and modele.strip():
+            presets[nom] = modele.strip()
+            await dire(f"✅ Version « {nom} » créée → {modele.strip()}.\nPour l'activer : /ia {nom}")
+        else:
+            change = False
+            await dire("Écris : /ajouter DarkV4 deepseek/deepseek-chat")
+    elif commande == "/retirer":
+        if valeur in presets:
+            presets.pop(valeur)
+            if reglages_admin.get("ia_nom") == valeur:
+                reglages_admin["ia"], reglages_admin["ia_nom"] = "", ""
+            await dire(f"✅ Version « {valeur} » supprimée.")
+        else:
+            change = False
+            await dire(f"Version inconnue. {liste_versions()}")
+    elif commande == "/liste":
+        change = False
+        await dire("📦 Tes versions :\n" + liste_versions())
+    elif commande == "/ia":
+        if not valeur:
+            reglages_admin["ia"], reglages_admin["ia_nom"] = "", ""
+            await dire("✅ IA principale : par défaut.")
+        elif valeur in presets:
+            reglages_admin["ia"], reglages_admin["ia_nom"] = presets[valeur], valeur
+            await dire(f"✅ IA principale : {valeur} ({presets[valeur]}).")
+        else:
+            reglages_admin["ia"], reglages_admin["ia_nom"] = valeur, ""
+            await dire(f"✅ IA principale : {valeur}.\n(astuce : /ajouter Nom {valeur} pour lui donner un nom court)")
     elif commande == "/style":
-        reglages_admin["style"] = valeur.strip()[:600]
-        await dire("✅ Style mis à jour." if valeur.strip() else "✅ Style remis par défaut.")
+        reglages_admin["style"] = valeur[:600]
+        await dire("✅ Style mis à jour." if valeur else "✅ Style remis par défaut.")
     elif commande == "/prix":
         cle, _, htg = valeur.partition(" ")
         cle = cle.strip().lower()
@@ -1445,9 +1491,13 @@ async def commande_admin(chat_id: int, commande: str, valeur: str) -> None:
             reglages_admin["htg_" + cle] = htg.strip()
             await dire(f"✅ Prix {cle.upper()} : {htg.strip()}.")
         else:
+            change = False
             await dire("Écris : /prix v52 750 HTG")
     else:
+        change = False
         await dire(panneau_admin())
+    if change:
+        reglages.planifier_sauvegarde()
 
 
 async def commande_compte(chat_id: int, message: dict, commande: str, valeur: str) -> None:
